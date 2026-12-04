@@ -20,15 +20,27 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const AI_ENDPOINT = "https://ai.hartzler.app/v1";
 const AI_API_KEY = Deno.env.get("AI_API_KEY") ?? "";
 if (!AI_API_KEY) {
   console.warn("[receipts] AI_API_KEY is not set — receipt analysis will fail until configured via `supabase secrets set`.");
 }
 
+function hasValidCronSecret(req: Request): boolean {
+  if (!CRON_SECRET) return false;
+  const provided = req.headers.get("x-cron-secret") ?? "";
+  if (provided.length !== CRON_SECRET.length) return false;
+  let diff = 0;
+  for (let i = 0; i < CRON_SECRET.length; i++) {
+    diff |= provided.charCodeAt(i) ^ CRON_SECRET.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://moyd.app",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
 };
 
 // ── Auth helper: validate user JWT + require executive_committee membership ──
@@ -216,11 +228,15 @@ serve(async (req) => {
   }
 
   try {
-    const gate = await requireStaffUser(req);
-    if ("error" in gate) return gate.error;
-    const actorId = gate.userId;
-
     const { action, ...params } = await req.json();
+
+    let actorId: string | null = null;
+    if (!(action === "process_receipt" && hasValidCronSecret(req))) {
+      const gate = await requireStaffUser(req);
+      if ("error" in gate) return gate.error;
+      actorId = gate.userId;
+    }
+
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
     auditLogAction({
