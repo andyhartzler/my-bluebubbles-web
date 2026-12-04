@@ -81,10 +81,12 @@ async function logApiCall(keyId: number, success: boolean, wasRateLimited: boole
 }
 
 async function fetchOpenStates<T = any>(endpoint: string, params?: URLSearchParams): Promise<FetchResult<T>> {
-  const maxAttempts = 6;
-  let attempts = 0;
+  const maxRateLimitAttempts = 6;
+  const maxTransientAttempts = 3;
+  let rateLimitAttempts = 0;
+  let transientAttempts = 0;
 
-  while (attempts < maxAttempts) {
+  while (rateLimitAttempts < maxRateLimitAttempts) {
     const keyInfo = await getApiKey();
     
     if (!keyInfo) {
@@ -106,9 +108,28 @@ async function fetchOpenStates<T = any>(endpoint: string, params?: URLSearchPara
 
       if (response.status === 429) {
         console.log(`[Key ${keyInfo.key_id}] Rate limited, switching...`);
+        await response.text().catch(() => "");
         await logApiCall(keyInfo.key_id, false, true);
-        attempts++;
+        rateLimitAttempts++;
         continue;
+      }
+
+      if (response.status >= 500) {
+        const errorText = await response.text().catch(() => "Unknown error");
+        transientAttempts++;
+        if (transientAttempts <= maxTransientAttempts) {
+          const delayMs = 1500 * transientAttempts;
+          console.warn(
+            `[Key ${keyInfo.key_id}] Transient upstream ${response.status} on ${endpoint} (attempt ${transientAttempts}/${maxTransientAttempts}), retrying in ${delayMs}ms...`
+          );
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        await logApiCall(keyInfo.key_id, false);
+        return {
+          success: false,
+          error: `API error ${response.status} after ${transientAttempts} attempts: ${errorText.substring(0, 200)}`,
+        };
       }
 
       if (!response.ok) {
@@ -124,7 +145,16 @@ async function fetchOpenStates<T = any>(endpoint: string, params?: URLSearchPara
     } catch (err: any) {
       if (err.message?.includes("429")) {
         await logApiCall(keyInfo.key_id, false, true);
-        attempts++;
+        rateLimitAttempts++;
+        continue;
+      }
+      transientAttempts++;
+      if (transientAttempts <= maxTransientAttempts) {
+        const delayMs = 1500 * transientAttempts;
+        console.warn(
+          `[Key ${keyInfo.key_id}] Transient fetch error on ${endpoint} (attempt ${transientAttempts}/${maxTransientAttempts}): ${err.message}, retrying in ${delayMs}ms...`
+        );
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
       await logApiCall(keyInfo.key_id, false);
