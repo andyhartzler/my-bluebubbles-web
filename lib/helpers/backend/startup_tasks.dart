@@ -288,15 +288,19 @@ class StartupTasks {
 
     // We don't need to check for updates immediately, so delay it so other
     // code has a chance to run and we don't block the UI thread.
-    Future.delayed(const Duration(seconds: 30), () {
+    // Both checks are awaited so these try blocks actually catch their async
+    // failures. Unawaited, an unreachable BlueBubbles server or a 500 from its
+    // update endpoint escaped as an unhandled exception and was reported to
+    // Sentry as an error (FLUTTER-15, FLUTTER-1B, FLUTTER-1C).
+    Future.delayed(const Duration(seconds: 30), () async {
       try {
-        ss.checkServerUpdate();
+        await ss.checkServerUpdate();
       } catch (ex, stack) {
         Logger.warn("Failed to check for server update!", error: ex, trace: stack);
       }
 
       try {
-        ss.checkClientUpdate();
+        await ss.checkClientUpdate();
       } catch (ex, stack) {
         Logger.warn("Failed to check for client update!", error: ex, trace: stack);
       }

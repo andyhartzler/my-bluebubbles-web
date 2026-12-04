@@ -4,7 +4,6 @@ import 'dart:math';
 import 'dart:ui';
 
 import 'package:bluebubbles/features/mail/_tmail/tmail_ui_user/main/localizations/app_localizations_delegate.dart';
-import 'package:bluebubbles/features/mail/_tmail/tmail_ui_user/main/localizations/localization_service.dart';
 
 import 'package:adaptive_theme/adaptive_theme.dart';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
@@ -653,7 +652,15 @@ class Main extends StatelessWidget {
           localizationsDelegates: const [
             AppLocalizationsDelegate(),
           ],
-          supportedLocales: LocalizationService.supportedLocales,
+          // English only. The built-in Material and Cupertino delegates ship
+          // English alone, and date formatting is initialized for en_US only.
+          // Advertising tmail's other locales here let a browser set to German
+          // or Russian resolve to that locale, which loaded no
+          // MaterialLocalizations at all, so every decorated TextField threw
+          // "Null check operator used on a null value" in
+          // MaterialLocalizations.of (Sentry FLUTTER-18, and FLUTTER-19 and
+          // FLUTTER-1A as the gesture fallout of the same broken field).
+          supportedLocales: const [Locale('en', 'US')],
           shortcuts: {
             LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.comma):
                 const OpenSettingsIntent(),
