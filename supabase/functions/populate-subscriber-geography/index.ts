@@ -4765,20 +4765,22 @@ serve(async (req) => {
     if (fetchError) throw fetchError;
     if (!subscriber) throw new Error("Subscriber not found");
 
-    if (!subscriber.zip_code) {
+    const rawZip = typeof subscriber.zip_code === "string" ? subscriber.zip_code.trim() : "";
+    if (!rawZip) {
       return new Response(
         JSON.stringify({
-          success: false,
-          message: "ZIP code is required",
+          success: true,
+          skipped: true,
+          message: "Subscriber has no ZIP code; skipping geography lookup",
         }),
         {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
-          status: 400,
+          status: 200,
         }
       );
     }
 
-    const zipCode = subscriber.zip_code.substring(0, 5);
+    const zipCode = rawZip.substring(0, 5);
     const geoData = MISSOURI_GEO_DATA[zipCode];
 
     if (!geoData) {

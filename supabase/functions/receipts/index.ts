@@ -131,42 +131,46 @@ Body (first 2000 chars): ${bodyText.slice(0, 2000)}
 
 Respond ONLY with valid JSON, no other text.`;
 
-  try {
-    const resp = await fetch(`${AI_ENDPOINT}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${AI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: "gemma4",
-        messages: [{ role: "user", content: prompt }],
-        temperature: 0.1,
-        max_tokens: 200,
-      }),
-    });
+  const AI_TIMEOUT_MS = 35_000;
 
-    if (!resp.ok) {
-      console.error("AI API error:", resp.status, await resp.text());
-      return { vendor_name: from, amount: null, category: "General Merchandise", description: subject };
+  if (AI_API_KEY) {
+    try {
+      const resp = await fetch(`${AI_ENDPOINT}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${AI_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "gemma4",
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.1,
+          max_tokens: 200,
+        }),
+        signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+      });
+
+      if (!resp.ok) {
+        console.error("AI API error:", resp.status, await resp.text().catch(() => ""));
+      } else {
+        const data = await resp.json();
+        const content = data.choices?.[0]?.message?.content ?? "";
+
+        // Extract JSON from response (handle markdown code blocks)
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          return {
+            vendor_name: parsed.vendor_name || from,
+            amount: typeof parsed.amount === "number" ? parsed.amount : null,
+            category: parsed.category || "General Merchandise",
+            description: parsed.description || subject,
+          };
+        }
+      }
+    } catch (e) {
+      console.error("AI analysis failed (using fallback):", e);
     }
-
-    const data = await resp.json();
-    const content = data.choices?.[0]?.message?.content ?? "";
-
-    // Extract JSON from response (handle markdown code blocks)
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return {
-        vendor_name: parsed.vendor_name || from,
-        amount: typeof parsed.amount === "number" ? parsed.amount : null,
-        category: parsed.category || "General Merchandise",
-        description: parsed.description || subject,
-      };
-    }
-  } catch (e) {
-    console.error("AI analysis failed:", e);
   }
 
   // Fallback: extract amount from subject/body
@@ -296,7 +300,7 @@ serve(async (req) => {
         let pdfSource = "email";
         let originalFilename = "";
 
-        const dateStr = date ? new Date(date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
+        const dateStr = isoDate ? isoDate.split("T")[0] : new Date().toISOString().split("T")[0];
         const safeVendor = (analysis.vendor_name || "receipt").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50);
 
         if (attachments?.length) {

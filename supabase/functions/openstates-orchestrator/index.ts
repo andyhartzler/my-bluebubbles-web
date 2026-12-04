@@ -119,7 +119,9 @@ async function runDetailSyncTask(limit: number): Promise<TaskResult> {
   const startTime = Date.now();
   
   try {
+    const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
     const response = await supabase.functions.invoke("openstates-sync-tracked-bills", {
+      headers: cronSecret ? { "x-cron-secret": cronSecret } : undefined,
       body: { mode: "normal", limit: limit },
     });
     
@@ -479,7 +481,10 @@ serve(async (req) => {
     const plan = {
       total_calls_available: status.callsRemaining,
       import_pages: Math.min(Math.floor(importBudget / 1), 4),
-      detail_sync_bills: Math.min(detailSyncBudget, status.billsNeedingDetailSync, 50),
+      // Each bill in openstates-sync-tracked-bills takes ~6.5s (rate-limit delay),
+      // and import_session already uses ~55-70s of the 150s wall-clock budget.
+      // Dedicated cron job 45 already syncs 10 bills every 15 minutes.
+      detail_sync_bills: Math.min(detailSyncBudget, status.billsNeedingDetailSync, 5),
       text_extract_bills: Math.min(textExtractBudget, status.billsNeedingTextExtract, 20),
     };
     
