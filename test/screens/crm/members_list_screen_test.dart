@@ -272,6 +272,120 @@ void main() {
     expect(memberRepository.requestCount, equals(3));
     expect(find.text('Member 10'), findsOneWidget);
   });
+
+  test('Recently joined comparator sorts newest date_joined first with created_at tie-breaker and nulls last', () {
+    final members = <Member>[
+      Member(
+        id: 'exec-old',
+        name: 'Paula President',
+        executiveCommittee: true,
+        executiveRole: 'President',
+        dateJoined: DateTime(2025, 6, 1),
+        createdAt: DateTime.utc(2025, 10, 12, 8, 0),
+        profilePhotos: [MemberProfilePhoto(path: 'paula.jpg', isPrimary: true)],
+      ),
+      Member(
+        id: 'no-date-older',
+        name: 'Jeremy NoDate',
+        createdAt: DateTime.utc(2025, 10, 12, 8, 35),
+      ),
+      Member(
+        id: 'same-day-earlier',
+        name: 'AJ SameDay',
+        dateJoined: DateTime(2026, 11, 8),
+        createdAt: DateTime.utc(2026, 11, 8, 23, 19, 59),
+      ),
+      Member(
+        id: 'newest',
+        name: 'Skylar Newest',
+        dateJoined: DateTime(2026, 11, 20),
+        createdAt: DateTime.utc(2026, 11, 20, 19, 45),
+      ),
+      Member(
+        id: 'no-date-newer',
+        name: 'Andy NoDate',
+        createdAt: DateTime.utc(2026, 2, 27, 2, 29),
+      ),
+      Member(
+        id: 'same-day-later',
+        name: 'Will SameDay',
+        dateJoined: DateTime(2026, 11, 8),
+        createdAt: DateTime.utc(2026, 11, 8, 23, 25, 25),
+      ),
+    ];
+
+    members.sort(
+      MembersListScreen.compareMembersForTesting(
+        prioritizeExecutives: true,
+        sortOrder: MemberSortOrder.recentlyJoined,
+      ),
+    );
+
+    expect(
+      members.map((m) => m.name).toList(),
+      [
+        'Skylar Newest',
+        'Will SameDay',
+        'AJ SameDay',
+        'Paula President',
+        'Andy NoDate',
+        'Jeremy NoDate',
+      ],
+    );
+  });
+
+  testWidgets('Sort menu switches to Recently Joined and refetches from repository', (tester) async {
+    CRMSupabaseService().debugSetInitialized(true);
+
+    final members = <Member>[
+      Member(
+        id: 'a-old',
+        name: 'Aaron Older',
+        dateJoined: DateTime(2025, 6, 4),
+        createdAt: DateTime.utc(2025, 10, 12),
+      ),
+      Member(
+        id: 'z-newest',
+        name: 'Zoe Newest',
+        dateJoined: DateTime(2026, 11, 20),
+        createdAt: DateTime.utc(2026, 11, 20, 19, 45),
+      ),
+    ];
+
+    final memberRepository = _FakeMemberRepository(members);
+    final chapterRepository = _FakeChapterRepository(const []);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MembersListScreen(
+            embed: true,
+            memberRepository: memberRepository,
+            chapterRepository: chapterRepository,
+            pageSize: 1,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(memberRepository.lastSortOrder, MemberSortOrder.nameAsc);
+    expect(find.text('Aaron Older'), findsOneWidget);
+    expect(find.text('Zoe Newest'), findsNothing);
+    expect(find.text('Sort: Name (A–Z)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('members-sort-button')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Recently Joined'));
+    await tester.pumpAndSettle();
+
+    expect(memberRepository.lastSortOrder, MemberSortOrder.recentlyJoined);
+    expect(find.text('Sort: Recently Joined'), findsOneWidget);
+    expect(find.text('Zoe Newest'), findsOneWidget);
+    expect(find.text('Aaron Older'), findsNothing);
+  });
 }
 
 Member _buildTestMember(
@@ -311,6 +425,7 @@ class _FakeMemberRepository extends MemberRepository {
 
   final List<Member> members;
   int requestCount = 0;
+  MemberSortOrder? lastSortOrder;
 
   @override
   Future<MemberFetchResult> getAllMembers({
@@ -332,18 +447,29 @@ class _FakeMemberRepository extends MemberRepository {
     bool fetchTotalCount = false,
     bool fetchAll = false,
     List<String>? columns,
+    MemberSortOrder sortOrder = MemberSortOrder.nameAsc,
     String? congressionalDistrict,
     String? highSchool,
     String? college,
   }) async {
+    lastSortOrder = sortOrder;
+    final ordered = List<Member>.from(members);
+    if (sortOrder == MemberSortOrder.recentlyJoined) {
+      ordered.sort(
+        MembersListScreen.compareMembersForTesting(
+          prioritizeExecutives: false,
+          sortOrder: MemberSortOrder.recentlyJoined,
+        ),
+      );
+    }
     final start = offset ?? 0;
-    final effectiveLimit = limit ?? members.length;
-    final end = (start + effectiveLimit).clamp(0, members.length).toInt();
-    final slice = members.sublist(start, end);
+    final effectiveLimit = limit ?? ordered.length;
+    final end = (start + effectiveLimit).clamp(0, ordered.length).toInt();
+    final slice = ordered.sublist(start, end);
     requestCount++;
     return MemberFetchResult(
       members: slice,
-      totalCount: fetchTotalCount ? members.length : null,
+      totalCount: fetchTotalCount ? ordered.length : null,
     );
   }
 

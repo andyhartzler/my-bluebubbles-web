@@ -45,11 +45,13 @@ class MembersListScreen extends StatefulWidget {
   @visibleForTesting
   static int Function(Member, Member) compareMembersForTesting({
     required bool prioritizeExecutives,
+    MemberSortOrder sortOrder = MemberSortOrder.nameAsc,
   }) =>
       (a, b) => _MembersListScreenState._compareMembers(
             a,
             b,
             prioritizeExecutives: prioritizeExecutives,
+            sortOrder: sortOrder,
           );
 
   @override
@@ -119,6 +121,7 @@ class _MembersListScreenState extends State<MembersListScreen> {
   String? _contactFilter;
   int? _minAgeFilter;
   int? _maxAgeFilter;
+  MemberSortOrder _sortOrder = MemberSortOrder.nameAsc;
 
   // Available filter options
   List<String> _counties = [];
@@ -463,6 +466,7 @@ class _MembersListScreenState extends State<MembersListScreen> {
         fetchTotalCount: requestTotalCount || !shouldUsePaging,
         fetchAll: !shouldUsePaging,
         columns: MemberRepository.listingColumns,
+        sortOrder: _sortOrder,
       );
 
       if (!mounted || requestId != _memberFetchRequestId) {
@@ -722,7 +726,9 @@ class _MembersListScreenState extends State<MembersListScreen> {
     final comparator = (Member a, Member b) => _compareMembers(
           a,
           b,
-          prioritizeExecutives: committeeFilterActive,
+          prioritizeExecutives:
+              committeeFilterActive && _sortOrder == MemberSortOrder.nameAsc,
+          sortOrder: _sortOrder,
         );
 
     primaryMembers.sort(comparator);
@@ -935,7 +941,12 @@ class _MembersListScreenState extends State<MembersListScreen> {
     Member a,
     Member b, {
     bool prioritizeExecutives = true,
+    MemberSortOrder sortOrder = MemberSortOrder.nameAsc,
   }) {
+    if (sortOrder == MemberSortOrder.recentlyJoined) {
+      return _compareByRecentlyJoined(a, b);
+    }
+
     if (prioritizeExecutives) {
       final executiveComparison = _compareByExecutivePriority(a, b);
       if (executiveComparison != null) {
@@ -944,6 +955,32 @@ class _MembersListScreenState extends State<MembersListScreen> {
     }
 
     return _compareByPhotoThenName(a, b);
+  }
+
+  static int _compareByRecentlyJoined(Member a, Member b) {
+    final aJoined = a.dateJoined;
+    final bJoined = b.dateJoined;
+    if (aJoined != null && bJoined != null) {
+      final aDay = DateTime.utc(aJoined.year, aJoined.month, aJoined.day);
+      final bDay = DateTime.utc(bJoined.year, bJoined.month, bJoined.day);
+      final joinedCmp = bDay.compareTo(aDay);
+      if (joinedCmp != 0) return joinedCmp;
+    } else if (aJoined != null || bJoined != null) {
+      return aJoined != null ? -1 : 1;
+    }
+
+    final aCreated = a.createdAt;
+    final bCreated = b.createdAt;
+    if (aCreated != null && bCreated != null) {
+      final createdCmp = bCreated.compareTo(aCreated);
+      if (createdCmp != 0) return createdCmp;
+    } else if (aCreated != null || bCreated != null) {
+      return aCreated != null ? -1 : 1;
+    }
+
+    final nameCmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    if (nameCmp != 0) return nameCmp;
+    return a.id.compareTo(b.id);
   }
 
   static int? _compareByExecutivePriority(Member a, Member b) {
@@ -1538,43 +1575,172 @@ class _MembersListScreenState extends State<MembersListScreen> {
         children: [
           _buildFilterRow(isMobile: isMobile),
           const SizedBox(height: 14),
-          if (_selectedChapter == null)
-            countText
-          else
-            // Filtered to one chapter: offer the way to that chapter's page.
-            Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                countText,
-                ChapterTapTarget(
-                  chapterName: _selectedChapter!,
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.account_tree_outlined, size: 18, color: _ink),
-                        SizedBox(width: 6),
-                        Text(
-                          'Open chapter page',
-                          style: TextStyle(
-                            color: _ink,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            decoration: TextDecoration.underline,
-                            decorationColor: _ink,
-                          ),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (_selectedChapter == null)
+                countText
+              else
+                // Filtered to one chapter: offer the way to that chapter's page.
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    countText,
+                    ChapterTapTarget(
+                      chapterName: _selectedChapter!,
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.account_tree_outlined, size: 18, color: _ink),
+                            SizedBox(width: 6),
+                            Text(
+                              'Open chapter page',
+                              style: TextStyle(
+                                color: _ink,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.underline,
+                                decorationColor: _ink,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
+                    ),
+                  ],
+                ),
+              _buildSortControl(),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _setSortOrder(MemberSortOrder order) {
+    if (_sortOrder == order) return;
+    setState(() {
+      _sortOrder = order;
+    });
+    if (_scrollController.hasClients && _scrollController.offset > 0) {
+      _scrollController.jumpTo(0);
+    }
+    if (_crmReady) {
+      _reloadMembersOnly();
+    }
+  }
+
+  String _sortLabel(MemberSortOrder order) {
+    switch (order) {
+      case MemberSortOrder.nameAsc:
+        return 'Name (A–Z)';
+      case MemberSortOrder.recentlyJoined:
+        return 'Recently Joined';
+    }
+  }
+
+  /// Sort selector rendered in the gradient filter band using the same visual
+  /// idiom and contrast rules as [_buildFilterChip]. Inactive (default A–Z):
+  /// white ink and white decorative border over tileGradient (4.59:1+).
+  /// Active (Recently Joined): solid sunriseGold fill with unityBlue ink
+  /// (7.17:1). The dropdown menu uses solid unityBlue with white labels
+  /// (12.51:1) and a sunriseGold check icon (7.17:1).
+  Widget _buildSortControl() {
+    final isNonDefault = _sortOrder != MemberSortOrder.nameAsc;
+    final Color ink = isNonDefault ? BrandColors.unityBlue : _ink;
+    final Color fill = isNonDefault ? BrandColors.sunriseGold : Colors.transparent;
+    final radius = BorderRadius.circular(10);
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: radius,
+      child: PopupMenuButton<MemberSortOrder>(
+        key: const Key('members-sort-button'),
+        tooltip: 'Sort members',
+        initialValue: _sortOrder,
+        onSelected: _setSortOrder,
+        color: BrandColors.unityBlue,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: _rule, width: 1),
+        ),
+        offset: const Offset(0, 44),
+        itemBuilder: (context) => [
+          for (final option in MemberSortOrder.values)
+            PopupMenuItem<MemberSortOrder>(
+              value: option,
+              child: Row(
+                children: [
+                  Icon(
+                    option == MemberSortOrder.recentlyJoined
+                        ? Icons.schedule
+                        : Icons.sort_by_alpha,
+                    size: 18,
+                    color: option == _sortOrder ? BrandColors.sunriseGold : _ink,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _sortLabel(option),
+                      style: TextStyle(
+                        color: _ink,
+                        fontSize: 14,
+                        fontWeight: option == _sortOrder
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  if (option == _sortOrder) ...[
+                    const SizedBox(width: 8),
+                    const Icon(
+                      Icons.check,
+                      size: 18,
+                      color: BrandColors.sunriseGold,
+                    ),
+                  ],
+                ],
+              ),
             ),
         ],
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: radius,
+            border: isNonDefault ? null : Border.all(color: _rule, width: 1.2),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.sort, size: 18, color: ink),
+              const SizedBox(width: 8),
+              Text(
+                'Sort: ${_sortLabel(_sortOrder)}',
+                style: TextStyle(
+                  color: ink,
+                  fontSize: 13,
+                  fontWeight: isNonDefault ? FontWeight.w700 : FontWeight.w600,
+                  letterSpacing: 0.2,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.arrow_drop_down, size: 20, color: ink),
+            ],
+          ),
+        ),
       ),
     );
   }

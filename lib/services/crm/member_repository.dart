@@ -4,7 +4,11 @@ import 'dart:typed_data';
 import 'package:collection/collection.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:postgrest/postgrest.dart'
-    show CountOption, PostgrestFilterBuilder, PostgrestResponse;
+    show
+        CountOption,
+        PostgrestFilterBuilder,
+        PostgrestResponse,
+        PostgrestTransformBuilder;
 
 import 'package:bluebubbles/models/crm/member.dart';
 import 'package:bluebubbles/services/crm/phone_normalizer.dart';
@@ -15,6 +19,16 @@ import 'package:mime_type/mime_type.dart';
 import 'package:universal_io/io.dart' as io;
 
 import 'supabase_service.dart';
+
+/// Sort order for querying and displaying CRM members.
+enum MemberSortOrder {
+  /// Default alphabetical order by member name (`name ASC, id ASC`).
+  nameAsc,
+
+  /// Most recently joined members first (`date_joined DESC NULLS LAST`,
+  /// breaking ties by `created_at DESC NULLS LAST`, then `id ASC`).
+  recentlyJoined,
+}
 
 /// A member row together with the raw `updated_at` string that row carried.
 ///
@@ -150,7 +164,7 @@ class MemberRepository {
   SupabaseClient get _writeClient => _supabase.client;
 
 
-  /// Get all members (with optional filters)
+  /// Get all members (with optional filters and sort order)
   Future<MemberFetchResult> getAllMembers({
     String? county,
     List<String>? congressionalDistricts,
@@ -170,6 +184,7 @@ class MemberRepository {
     bool fetchTotalCount = false,
     bool fetchAll = false,
     List<String>? columns,
+    MemberSortOrder sortOrder = MemberSortOrder.nameAsc,
     // Backward-compatible single-value parameters
     String? congressionalDistrict,
     String? highSchool,
@@ -206,8 +221,7 @@ class MemberRepository {
         searchQuery: searchQuery,
       );
 
-      var query =
-          baseQuery.order('name', ascending: true).order('id', ascending: true);
+      var query = _applyMemberOrdering(baseQuery, sortOrder);
 
       final hasLimit = !fetchAll && limit != null && limit > 0;
       final hasOffset = !fetchAll && offset != null && offset > 0;
@@ -226,22 +240,25 @@ class MemberRepository {
       if (fetchTotalCount) {
         // Need to rebuild query with count option since it must be passed to select()
         final selectionWithCount = _resolveColumnSelection(columns);
-        dynamic countQuery = _applyMemberFilters(
-          _readClient.from('members').select(selectionWithCount),
-          county: county,
-          congressionalDistricts: effectiveDistricts,
-          committees: committees,
-          highSchools: effectiveHighSchools,
-          colleges: effectiveColleges,
-          anyHighSchool: anyHighSchool,
-          chapterName: chapterName,
-          chapterStatus: chapterStatus,
-          minAge: minAge,
-          maxAge: maxAge,
-          optedOut: optedOut,
-          registeredVoter: registeredVoter,
-          searchQuery: searchQuery,
-        ).order('name', ascending: true).order('id', ascending: true);
+        dynamic countQuery = _applyMemberOrdering(
+          _applyMemberFilters(
+            _readClient.from('members').select(selectionWithCount),
+            county: county,
+            congressionalDistricts: effectiveDistricts,
+            committees: committees,
+            highSchools: effectiveHighSchools,
+            colleges: effectiveColleges,
+            anyHighSchool: anyHighSchool,
+            chapterName: chapterName,
+            chapterStatus: chapterStatus,
+            minAge: minAge,
+            maxAge: maxAge,
+            optedOut: optedOut,
+            registeredVoter: registeredVoter,
+            searchQuery: searchQuery,
+          ),
+          sortOrder,
+        );
 
         if (hasLimit && hasOffset) {
           final start = offsetValue!;
@@ -297,6 +314,23 @@ class MemberRepository {
       return '*';
     }
     return selection.join(',');
+  }
+
+  PostgrestTransformBuilder<T> _applyMemberOrdering<T>(
+    PostgrestFilterBuilder<T> query,
+    MemberSortOrder sortOrder,
+  ) {
+    switch (sortOrder) {
+      case MemberSortOrder.recentlyJoined:
+        return query
+            .order('date_joined', ascending: false, nullsFirst: false)
+            .order('created_at', ascending: false, nullsFirst: false)
+            .order('id', ascending: true);
+      case MemberSortOrder.nameAsc:
+        return query
+            .order('name', ascending: true)
+            .order('id', ascending: true);
+    }
   }
 
   PostgrestFilterBuilder<T> _applyMemberFilters<T>(
