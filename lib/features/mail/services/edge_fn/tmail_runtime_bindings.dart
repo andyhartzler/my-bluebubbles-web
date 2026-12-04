@@ -38,7 +38,7 @@ import 'package:bluebubbles/features/mail/services/edge_fn/edge_fn_vacation_data
 class TmailRuntimeContext {
   TmailRuntimeContext._();
   static final accountId = AccountId(Id('moyd-crm-account'));
-  static final userName = UserName('crm@moyoungdemocrats.org');
+  static final userName = UserName('andrew@moyoungdemocrats.org');
 
   /// Synthetic Session with the api/upload/download URLs pointing at
   /// invalid hosts — our edge fns are called via dart Supabase client,

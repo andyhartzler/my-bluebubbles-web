@@ -11,7 +11,8 @@ import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 import {
-  messageMatchesAlias,
+  draftMatchesAlias,
+  messageHeadersToRecord,
   resolveSendAsForSelfOwned,
 } from "../_shared/email-utils.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -167,17 +168,15 @@ Deno.serve(async (req) => {
     );
   }
   const existing = await getRes.json();
-  const existingHeaders = Object.fromEntries(
-    (existing.message?.payload?.headers ?? []).map(
-      (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-    ),
+  const existingHeaders = messageHeadersToRecord(
+    existing.message?.payload?.headers,
   );
-  // TRUST BOUNDARY: shared_alias drafts must match the caller's alias on
-  // From: — only the creator can update. Self_owned drafts are all the
+  // TRUST BOUNDARY: shared_alias drafts must match the caller's alias strictly
+  // on From: — only the creator can update. Self_owned drafts are all the
   // caller's by definition (their own mailbox).
   if (
     caller.mailboxKind !== "self_owned" &&
-    !messageMatchesAlias(existingHeaders, caller.aliasEmail)
+    !draftMatchesAlias(existingHeaders, caller.aliasEmail)
   ) {
     return new Response(JSON.stringify({ error: "not_yours" }), {
       status: 403,

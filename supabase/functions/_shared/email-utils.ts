@@ -53,6 +53,34 @@ export function extractEmailList(
     .filter((s): s is string => s != null);
 }
 
+const REPEATABLE_ADDRESS_HEADERS = new Set([
+  "delivered-to",
+  "to",
+  "cc",
+  "bcc",
+]);
+
+/**
+ * Normalizes Gmail payload headers into a lowercase-keyed record.
+ * Repeatable address headers (Delivered-To, To, Cc, Bcc) are joined with ", "
+ * instead of overwritten so multiple Delivered-To headers on a shared mailbox
+ * are all preserved for alias matching.
+ */
+export function messageHeadersToRecord(
+  rawHeaders: Array<{ name: string; value: string }> | undefined | null,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const h of rawHeaders ?? []) {
+    const key = h.name.toLowerCase();
+    if (REPEATABLE_ADDRESS_HEADERS.has(key) && out[key]) {
+      out[key] = `${out[key]}, ${h.value}`;
+    } else {
+      out[key] = h.value;
+    }
+  }
+  return out;
+}
+
 /**
  * Returns true iff `alias` matches one of the addresses in the message
  * headers (Delivered-To, To, Cc, Bcc, From). Case-insensitive, exact-match
@@ -78,6 +106,21 @@ export function messageMatchesAlias(
     if (v) candidates.push(...extractEmailList(v));
   }
   return candidates.includes(target);
+}
+
+/**
+ * Strict From-only ownership check for unsent Gmail drafts.
+ *
+ * Unlike delivered/sent messages, an unsent draft in a shared mailbox may list
+ * another exec in To: or Cc: before it is ever sent. Only the From: address
+ * owns a draft — checking To:/Cc: would let a shared_alias exec read, edit, or
+ * send the mailbox owner's unsent drafts addressed to them.
+ */
+export function draftMatchesAlias(
+  headers: Record<string, string>,
+  alias: string,
+): boolean {
+  return extractEmail(headers["from"]) === alias.toLowerCase();
 }
 
 /**

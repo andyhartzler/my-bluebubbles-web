@@ -644,7 +644,7 @@ class MailApiClient {
   /// the composer's From: picker.
   ///
   /// shared_alias: returns a single entry for the caller's alias_email. The
-  /// shared crm@ mailbox has many sendAs entries (one per provisioned exec)
+  /// shared andrew@ mailbox has many sendAs entries (one per provisioned exec)
   /// but the trust boundary keeps each exec pinned to their own alias.
   ///
   /// self_owned: returns every verified sendAs identity on the user's own

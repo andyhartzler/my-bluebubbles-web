@@ -3,12 +3,12 @@
 // Returns the caller's verified Gmail send-as identities so tmail's
 // composer "From:" picker can show all of them.
 //
-//   - shared_alias mailboxes (15 execs sharing crm@): exactly one
+//   - shared_alias mailboxes (16 execs sharing andrew@): exactly one
 //     identity is returned — the caller's own alias_email. The shared
 //     mailbox holds N sendAs entries server-side, but the trust
 //     boundary keeps each exec pinned to their own.
 //
-//   - self_owned mailboxes (Andrew/Dustin/Landon): every verified
+//   - self_owned mailboxes (Andrew/Dustin): every verified
 //     sendAs identity on their seat (primary + every alias with
 //     verificationStatus=accepted in users.settings.sendAs.list).
 //

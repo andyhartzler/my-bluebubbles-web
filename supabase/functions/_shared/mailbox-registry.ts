@@ -1,22 +1,24 @@
 // Enumerates the set of Gmail mailboxes the mail client must watch / poll /
-// renew. There are two kinds:
+// renew. Two mailbox kinds exist in `mail_aliases`:
 //
-//   - shared_alias: N mail_aliases rows all rolled up under one mailbox
-//     (currently crm@moyoungdemocrats.org). One Gmail users.watch covers
-//     all of them; messages are classified into the right alias by walking
-//     headers via messageMatchesAlias.
+//   - shared_alias: N mail_aliases rows rolled up under SHARED_MAILBOX
+//     (andrew@moyoungdemocrats.org). One Gmail users.watch covers all of them;
+//     messages are classified into the right alias by walking headers via
+//     messageMatchesAlias.
 //
-//   - self_owned: one mailbox per row (Andrew/Dustin/Landon). Each has its
-//     own users.watch + history watermark; every message in the mailbox is
-//     the owning alias's by definition.
+//   - self_owned: a dedicated Workspace seat (Andrew/Dustin). Each has its own
+//     users.watch + history watermark.
 //
-// This helper centralizes the enumeration so mail-watch-renew, mail-poll,
-// mail-pubsub-receiver, mail-watch-health, and mail-reconcile-nightly all
-// agree on what set of mailboxes exists and how to address each one.
+// Because SHARED_MAILBOX is ALSO Andrew's own self_owned mailbox, a single
+// WatchedMailbox entry can carry BOTH an `ownerAlias` and `sharedAliases`.
+// `enumerateWatchedMailboxes` merges them by `mailboxEmail` so each physical
+// Gmail mailbox gets exactly ONE users.watch, ONE mail_pubsub_state row, and
+// ONE poll / push / reconcile pass.
 
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { messageMatchesAlias } from "./email-utils.ts";
 
-export const SHARED_MAILBOX = "crm@moyoungdemocrats.org";
+export const SHARED_MAILBOX = "andrew@moyoungdemocrats.org";
 
 export type MailboxKind = "shared_alias" | "self_owned";
 
@@ -29,15 +31,18 @@ export interface MailboxAlias {
 export interface WatchedMailbox {
   /** Address used as the Gmail DWD subject + key into mail_pubsub_state. */
   mailboxEmail: string;
-  mailboxKind: MailboxKind;
-  /** Aliases this mailbox owns. shared_alias has many, self_owned has one. */
-  aliases: MailboxAlias[];
+  /** The self_owned alias whose primary seat is this mailbox, if any. */
+  ownerAlias: MailboxAlias | null;
+  /** Provisioned shared_alias rows hosted on this mailbox. */
+  sharedAliases: MailboxAlias[];
 }
 
 /**
- * Reads mail_aliases (active rows only) and returns the deduplicated set of
- * mailboxes the system should watch. shared_alias rows collapse under
- * SHARED_MAILBOX; self_owned rows each become their own mailbox.
+ * Reads mail_aliases (active, verified rows only) and returns the deduplicated
+ * set of physical Gmail mailboxes the system should watch.
+ *
+ * When a self_owned row's email equals SHARED_MAILBOX, both its `ownerAlias`
+ * and all `sharedAliases` are merged into a single WatchedMailbox entry.
  */
 export async function enumerateWatchedMailboxes(
   sb: SupabaseClient,
@@ -56,8 +61,20 @@ export async function enumerateWatchedMailboxes(
     mailbox_kind: MailboxKind;
   }>;
 
-  const sharedAliases: MailboxAlias[] = [];
-  const selfOwned: WatchedMailbox[] = [];
+  const byMailbox = new Map<string, WatchedMailbox>();
+  const getOrCreate = (mailboxEmail: string): WatchedMailbox => {
+    const key = mailboxEmail.toLowerCase();
+    let entry = byMailbox.get(key);
+    if (!entry) {
+      entry = {
+        mailboxEmail: key,
+        ownerAlias: null,
+        sharedAliases: [],
+      };
+      byMailbox.set(key, entry);
+    }
+    return entry;
+  };
 
   for (const r of rows) {
     const a: MailboxAlias = {
@@ -66,24 +83,34 @@ export async function enumerateWatchedMailboxes(
       displayName: r.display_name ?? "",
     };
     if (r.mailbox_kind === "self_owned") {
-      selfOwned.push({
-        mailboxEmail: a.aliasEmail,
-        mailboxKind: "self_owned",
-        aliases: [a],
-      });
+      const entry = getOrCreate(a.aliasEmail);
+      entry.ownerAlias = a;
     } else {
-      sharedAliases.push(a);
+      const entry = getOrCreate(SHARED_MAILBOX);
+      entry.sharedAliases.push(a);
     }
   }
 
-  const out: WatchedMailbox[] = [];
-  if (sharedAliases.length > 0) {
-    out.push({
-      mailboxEmail: SHARED_MAILBOX,
-      mailboxKind: "shared_alias",
-      aliases: sharedAliases,
-    });
+  return Array.from(byMailbox.values());
+}
+
+/**
+ * Classifies a Gmail message inside `mailbox` to its owning MailboxAlias for
+ * cache attribution and vacation auto-reply routing.
+ *
+ * Checks `sharedAliases` first (exact RFC 5322 header match) so mail for an
+ * exec hosted on SHARED_MAILBOX is attributed to that exec rather than the
+ * mailbox owner. Any message not matching a hosted shared alias falls back to
+ * `ownerAlias` (Andrew's personal/org mail on andrew@, or Dustin's on dustin@).
+ */
+export function classifyMessageAlias(
+  headers: Record<string, string>,
+  mailbox: WatchedMailbox,
+): MailboxAlias | null {
+  for (const a of mailbox.sharedAliases) {
+    if (messageMatchesAlias(headers, a.aliasEmail)) {
+      return a;
+    }
   }
-  out.push(...selfOwned);
-  return out;
+  return mailbox.ownerAlias;
 }

@@ -1,6 +1,10 @@
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -27,8 +31,8 @@ function sanitizeUserQuery(raw: string): string {
   // Strip standalone OR — explicit AND between operands is enforced by the
   // wrap below; OR would let a user re-broaden the query.
   q = q.replace(/\bOR\b/gi, "");
-  // Strip parens that could break the wrap.
-  q = q.replace(/[()]/g, "");
+  // Strip parens and Gmail OR-braces `{...}` that could break the wrap.
+  q = q.replace(/[(){}]/g, "");
   return q.trim();
 }
 
@@ -104,20 +108,19 @@ Deno.serve(async (req) => {
     );
     if (!r.ok) return null;
     const m = await r.json();
-    const headers = Object.fromEntries(
-      (m.payload?.headers ?? []).map(
-        (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-      ),
-    );
+    const headers = messageHeadersToRecord(m.payload?.headers);
     // TRUST BOUNDARY layer 2: exact-match alias check (review §C2-C4).
     // Self_owned mailboxes skip this — every message in their Gmail
     // inbox is theirs by definition, including mail delivered to other
     // Workspace aliases that route to this mailbox (founder@, etc.).
-    if (
-      !isSelfOwned &&
-      !messageMatchesAlias(headers, caller.aliasEmail)
-    ) {
-      return null;
+    // Unsent drafts require a strict From: match so a shared_alias exec can
+    // never see the mailbox owner's unsent drafts addressed to them.
+    if (!isSelfOwned) {
+      const isDraft = Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT");
+      const allowed = isDraft
+        ? draftMatchesAlias(headers, caller.aliasEmail)
+        : messageMatchesAlias(headers, caller.aliasEmail);
+      if (!allowed) return null;
     }
     return {
       id: m.id,

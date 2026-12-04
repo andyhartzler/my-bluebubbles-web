@@ -1,13 +1,13 @@
 // Phase 3: superadmin-only inverse of provision-mail-alias.
-// Removes a per-exec mail alias from the shared crm@ Workspace seat
+// Removes a per-exec mail alias from the shared andrew@ Workspace seat
 // and marks the audit row as revoked (preserves history; does NOT
 // delete the mail_aliases row).
 //
 // Flow:
 //   1. Auth: caller must be authenticated AND current_user_is_superadmin().
 //   2. Look up active alias for user_id (revoked_at IS NULL).
-//   3. Delete Gmail send-as on crm@ (impersonates crm@).
-//   4. Delete Workspace user-alias on crm@ via Admin SDK (impersonates andrew@).
+//   3. Delete Gmail send-as on andrew@ (impersonates andrew@).
+//   4. Delete Workspace user-alias on andrew@ via Admin SDK (impersonates andrew@).
 //   5. UPDATE mail_aliases SET revoked_at = now() WHERE user_id = $1.
 //
 // Idempotent: a 404 from either Gmail or Admin SDK is treated as
@@ -16,9 +16,9 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
+import { SHARED_MAILBOX } from "../_shared/mailbox-registry.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const SHARED_MAILBOX = "crm@moyoungdemocrats.org";
 const ADMIN_IMPERSONATE = "andrew@moyoungdemocrats.org";
 
 interface RevokeBody {
@@ -114,7 +114,7 @@ Deno.serve(async (req) => {
   const mailboxKind = (existing.mailbox_kind as string) ?? "shared_alias";
 
   if (mailboxKind === "shared_alias") {
-    // 2a. Delete Gmail send-as on crm@. Idempotent: 404 = already gone.
+    // 2a. Delete Gmail send-as on SHARED_MAILBOX. Idempotent: 404 = already gone.
     const gmailTok = await getGoogleAccessToken({
       subject: SHARED_MAILBOX,
       scopes: ["https://www.googleapis.com/auth/gmail.settings.sharing"],
@@ -134,7 +134,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 3a. Delete Workspace user-alias on crm@. Idempotent: 404 = already gone.
+    // 3a. Delete Workspace user-alias on SHARED_MAILBOX. Idempotent: 404 = already gone.
     const adminTok = await getGoogleAccessToken({
       subject: ADMIN_IMPERSONATE,
       scopes: ["https://www.googleapis.com/auth/admin.directory.user.alias"],
@@ -154,29 +154,40 @@ Deno.serve(async (req) => {
       );
     }
   } else {
-    // self_owned — there's no alias on crm@ and no sendAs to remove.
-    // Stop the Gmail watch on the user's mailbox so we stop receiving
-    // pushes for it, and remove the mail_pubsub_state row.
-    try {
-      const watchTok = await getGoogleAccessToken({
-        subject: aliasEmail,
-        scopes: ["https://www.googleapis.com/auth/gmail.modify"],
-      });
-      await fetch("https://gmail.googleapis.com/gmail/v1/users/me/stop", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${watchTok}` },
-      });
-    } catch (e) {
-      console.warn(
-        `revoke-mail-alias: users.stop failed for ${aliasEmail}: ${
-          String(e)
-        }`,
-      );
+    // self_owned — only tear down the Gmail watch + pubsub state if this
+    // mailbox is NOT actively hosting shared_alias rows.
+    let keepWatch = false;
+    if (aliasEmail.toLowerCase() === SHARED_MAILBOX.toLowerCase()) {
+      const { count } = await sb
+        .from("mail_aliases")
+        .select("user_id", { count: "exact", head: true })
+        .eq("mailbox_kind", "shared_alias")
+        .is("revoked_at", null);
+      keepWatch = (count ?? 0) > 0;
     }
-    await sb
-      .from("mail_pubsub_state")
-      .delete()
-      .eq("mailbox_email", aliasEmail);
+
+    if (!keepWatch) {
+      try {
+        const watchTok = await getGoogleAccessToken({
+          subject: aliasEmail,
+          scopes: ["https://www.googleapis.com/auth/gmail.modify"],
+        });
+        await fetch("https://gmail.googleapis.com/gmail/v1/users/me/stop", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${watchTok}` },
+        });
+      } catch (e) {
+        console.warn(
+          `revoke-mail-alias: users.stop failed for ${aliasEmail}: ${
+            String(e)
+          }`,
+        );
+      }
+      await sb
+        .from("mail_pubsub_state")
+        .delete()
+        .eq("mailbox_email", aliasEmail);
+    }
   }
 
   // 4. Flip the audit-trail flag (do NOT delete the row).

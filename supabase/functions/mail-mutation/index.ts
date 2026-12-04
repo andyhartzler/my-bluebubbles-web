@@ -1,12 +1,13 @@
 // mail-mutation: applies Gmail label mutations (read/unread, star/unstar,
-// archive, trash, untrash, custom labels) on the shared crm@ mailbox after
-// per-message alias verification.
+// archive, trash, untrash, custom labels) on the caller's Gmail mailbox after
+// per-message alias verification (for shared_alias callers on andrew@).
 //
 // TRUST BOUNDARY: For each requested messageId we fetch metadata headers and
 // confirm the caller's alias appears in From/To/Cc/Bcc/Delivered-To via
-// `messageMatchesAlias` BEFORE issuing any users.messages.modify. Verified
-// IDs are mutated; unauthorized IDs are silently skipped (returned in
-// `skipped`) so a caller cannot mutate someone else's mail by guessing IDs.
+// `messageMatchesAlias` (or From: only via `draftMatchesAlias` for drafts)
+// BEFORE issuing any users.messages.modify. Verified IDs are mutated;
+// unauthorized IDs are silently skipped (returned in `skipped`) so a caller
+// cannot mutate someone else's mail by guessing IDs.
 //
 // Wire-shape:
 //   POST { messageIds: string[], addLabelIds?: string[], removeLabelIds?: string[] }
@@ -14,7 +15,11 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -111,15 +116,12 @@ Deno.serve(async (req) => {
           };
         }
         const m = await r.json();
-        const headers = Object.fromEntries(
-          (m.payload?.headers ?? []).map(
-            (h: { name: string; value: string }) => [
-              h.name.toLowerCase(),
-              h.value,
-            ],
-          ),
-        );
-        const ok = messageMatchesAlias(headers, caller.aliasEmail);
+        const headers = messageHeadersToRecord(m.payload?.headers);
+        const isDraft = Array.isArray(m.labelIds) &&
+          m.labelIds.includes("DRAFT");
+        const ok = isDraft
+          ? draftMatchesAlias(headers, caller.aliasEmail)
+          : messageMatchesAlias(headers, caller.aliasEmail);
         return { id, authorized: ok };
       },
     );

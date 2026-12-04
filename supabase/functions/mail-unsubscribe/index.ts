@@ -22,7 +22,10 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -191,11 +194,7 @@ Deno.serve(async (req) => {
   }
   const meta = await metaRes.json();
 
-  const headers: Record<string, string> = Object.fromEntries(
-    (meta.payload?.headers ?? []).map(
-      (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-    ),
-  );
+  const headers = messageHeadersToRecord(meta.payload?.headers);
 
   // TRUST BOUNDARY: caller must be a participant of this message. Without
   // this a shared_alias exec could unsubscribe another exec's mailing-list

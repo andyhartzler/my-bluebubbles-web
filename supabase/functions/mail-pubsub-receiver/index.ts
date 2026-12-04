@@ -7,16 +7,14 @@
 // Mailbox routing:
 //   - The push payload has shape `{ emailAddress, historyId }`. We look
 //     up the matching row in mail_pubsub_state (PK = mailbox_email).
-//   - For shared_alias mailboxes (crm@), we classify each new message by
-//     alias via exact-match RFC 5322 headers (mailbox holds 15 execs'
-//     mail).
-//   - For self_owned mailboxes (andrew@/dustin@/landon@), every message
-//     in INBOX is for the owning alias by definition; no classification
-//     needed.
+//   - Each physical Gmail mailbox can have BOTH an `ownerAlias` (self_owned,
+//     e.g. andrew@ or dustin@) AND `sharedAliases` (16 exec aliases hosted on
+//     andrew@). `classifyMessageAlias` matches shared aliases first by exact
+//     RFC 5322 headers, then falls back to `ownerAlias`.
 //
 // Phase 6 vacation auto-reply pipeline runs after cache write (per-message)
-// for shared_alias mailboxes. Self_owned mailboxes can opt into it the same
-// way — vacation prefs key on user_id, not on mailbox_kind.
+// for both shared_alias and self_owned aliases — vacation prefs key on
+// user_id, not on mailbox_kind.
 //
 // Three layers of loop prevention keep us out of mail-bot pile-ons:
 //   1. Skip if the inbound message has any RFC-3834 / mailing-list header
@@ -29,11 +27,12 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { verifyPubsubOidc } from "../_shared/oidc-verify.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import { messageHeadersToRecord } from "../_shared/email-utils.ts";
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 import {
+  classifyMessageAlias,
   enumerateWatchedMailboxes,
-  type MailboxKind,
+  type MailboxAlias,
 } from "../_shared/mailbox-registry.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -223,7 +222,6 @@ Deno.serve(async (req) => {
       { headers: { ...corsHeaders(), "Content-Type": "application/json" } },
     );
   }
-  const mailboxKind: MailboxKind = mailbox.mailboxKind;
 
   const { data: state } = await sb
     .from("mail_pubsub_state")
@@ -307,13 +305,16 @@ Deno.serve(async (req) => {
     pageToken = hist.nextPageToken;
   } while (pageToken);
 
-  // Per-message classification.
-  // - shared_alias: walk headers, match against the 15 aliases.
-  // - self_owned: every message belongs to the single owning alias.
-  const aliasList: string[] = mailbox.aliases.map((a) =>
-    a.aliasEmail.toLowerCase()
+  // Per-message classification: shared_alias headers match first; remaining
+  // messages fall back to ownerAlias (if this mailbox is also self_owned).
+  const allAliases: MailboxAlias[] = [
+    ...mailbox.sharedAliases,
+    ...(mailbox.ownerAlias ? [mailbox.ownerAlias] : []),
+  ];
+  const aliasList: string[] = allAliases.map((a) => a.aliasEmail.toLowerCase());
+  const aliasMeta = new Map(
+    allAliases.map((a) => [a.aliasEmail.toLowerCase(), a]),
   );
-  const aliasMeta = new Map(mailbox.aliases.map((a) => [a.aliasEmail, a]));
 
   let autoRepliesSent = 0;
   let autoRepliesSkipped = 0;
@@ -333,25 +334,11 @@ Deno.serve(async (req) => {
     );
     if (!r.ok) continue;
     const m = await r.json();
-    const headers = Object.fromEntries(
-      (m.payload?.headers ?? []).map(
-        (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-      ),
-    ) as Record<string, string>;
+    const headers = messageHeadersToRecord(m.payload?.headers);
 
-    let alias = "";
-    if (mailboxKind === "self_owned") {
-      // Single-alias mailbox — the message is theirs by definition.
-      alias = aliasList[0] ?? "";
-    } else {
-      for (const a of aliasList) {
-        if (messageMatchesAlias(headers, a)) {
-          alias = a;
-          break;
-        }
-      }
-    }
-    if (!alias) continue; // not for any provisioned exec — skip
+    const matched = classifyMessageAlias(headers, mailbox);
+    if (!matched) continue; // not for any provisioned exec — skip
+    const alias = matched.aliasEmail.toLowerCase();
 
     const fromAddr = headers["from"] ?? "";
     await sb.from("mail_messages_cache").upsert({

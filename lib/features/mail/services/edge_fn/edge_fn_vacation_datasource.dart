@@ -5,7 +5,7 @@
 //
 // Why this is NOT wired to Gmail's vacation responder:
 //   Gmail's `users.settings.vacation` is per-mailbox, but our shared
-//   crm@moyoungdemocrats.org seat carries N exec aliases. Flipping the
+//   andrew@moyoungdemocrats.org seat carries N exec aliases. Flipping the
 //   seat-level vacation responder would auto-reply for *every* alias,
 //   which is not what individual execs want. Instead we persist their
 //   prefs here and a future mail-pubsub-receiver enhancement will fire

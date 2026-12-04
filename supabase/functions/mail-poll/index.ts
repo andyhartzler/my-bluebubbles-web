@@ -5,16 +5,17 @@
 // the receiver runs on a real push, catching up any messages we missed
 // because Pub/Sub had an outage or the watch lapsed.
 //
-// Per-mailbox: shared_alias (crm@) is one entry; each self_owned mailbox
-// is its own entry. Each mailbox has its own history watermark.
+// Per-mailbox: each physical Gmail seat is one entry (andrew@ hosts both
+// Andrew's self_owned mail and the 16 shared_alias execs; dustin@ is Dustin's
+// self_owned seat). Each mailbox has its own history watermark.
 //
-// Deployed --no-verify-jwt because pg_cron hits us URL-only with no
-// caller-controlled inputs.
+// Deployed --no-verify-jwt because pg_cron hits us with x-cron-secret.
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import { messageHeadersToRecord } from "../_shared/email-utils.ts";
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 import {
+  classifyMessageAlias,
   enumerateWatchedMailboxes,
   type WatchedMailbox,
 } from "../_shared/mailbox-registry.ts";
@@ -132,10 +133,8 @@ async function pollOne(
     pageToken = hist.nextPageToken;
   } while (pageToken);
 
-  // Per-message classification.
-  const aliasList: string[] = m.aliases.map((a) => a.aliasEmail.toLowerCase());
-  const isSelfOwned = m.mailboxKind === "self_owned";
-
+  // Per-message classification: matches hosted shared_alias rows first, then
+  // falls back to the mailbox's ownerAlias (if self_owned).
   for (const mid of messageIds) {
     const r = await fetch(
       `${GMAIL_API}/messages/${mid}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Delivered-To`,
@@ -143,29 +142,15 @@ async function pollOne(
     );
     if (!r.ok) continue;
     const msg = await r.json();
-    const headers = Object.fromEntries(
-      (msg.payload?.headers ?? []).map(
-        (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-      ),
-    );
+    const headers = messageHeadersToRecord(msg.payload?.headers);
 
-    let alias = "";
-    if (isSelfOwned) {
-      alias = aliasList[0] ?? "";
-    } else {
-      for (const a of aliasList) {
-        if (messageMatchesAlias(headers, a)) {
-          alias = a;
-          break;
-        }
-      }
-    }
-    if (!alias) continue;
+    const matched = classifyMessageAlias(headers, m);
+    if (!matched) continue;
 
     await sb.from("mail_messages_cache").upsert({
       gmail_message_id: msg.id,
       thread_id: msg.threadId,
-      alias_email: alias,
+      alias_email: matched.aliasEmail,
       from_addr: headers["from"] ?? "",
       to_addrs: (headers["to"] ?? "")
         .split(",")
@@ -226,7 +211,7 @@ Deno.serve(async (req) => {
   if (!CRON_SECRET || req.headers.get("x-cron-secret") !== CRON_SECRET) {
     return new Response(JSON.stringify({ error: "unauthorized" }), {
       status: 401,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+      headers: { ...corsHeaders(), "Content-Type": "application/json" },
     });
   }
 

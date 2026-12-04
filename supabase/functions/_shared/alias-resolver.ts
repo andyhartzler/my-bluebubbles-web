@@ -8,10 +8,10 @@
 // auth.uid() is null in service-role context.
 //
 // `mailboxKind` distinguishes:
-//   - 'shared_alias' — exec shares crm@moyoungdemocrats.org. Gmail calls
-//     impersonate crm@; reads need the q-clamp + post-filter; writes pin
+//   - 'shared_alias' — exec shares andrew@moyoungdemocrats.org. Gmail calls
+//     impersonate andrew@; reads need the q-clamp + post-filter; writes pin
 //     From: to the alias.
-//   - 'self_owned' — exec has their own Workspace seat (Andrew/Dustin/Landon).
+//   - 'self_owned' — exec has their own Workspace seat (Andrew/Dustin).
 //     Gmail calls impersonate their own mailbox; no q-clamp, no post-filter,
 //     and From: is the mailbox itself by definition.
 //
@@ -20,10 +20,9 @@
 // the DB row — never accept a client-supplied subject.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { SHARED_MAILBOX, type MailboxKind } from "./mailbox-registry.ts";
 
-export const SHARED_MAILBOX = "crm@moyoungdemocrats.org";
-
-export type MailboxKind = "shared_alias" | "self_owned";
+export { SHARED_MAILBOX, type MailboxKind };
 
 export interface ResolvedCaller {
   userId: string;

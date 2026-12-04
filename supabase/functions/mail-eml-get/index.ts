@@ -1,14 +1,13 @@
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
-
-interface GmailHeader {
-  name: string;
-  value: string;
-}
 
 /**
  * Decodes Gmail's base64url-encoded raw message body. Gmail uses URL-safe
@@ -98,19 +97,19 @@ Deno.serve(async (req) => {
     });
   }
   const meta = await metaRes.json();
-  const headers = Object.fromEntries(
-    (meta.payload?.headers ?? []).map(
-      (h: GmailHeader) => [h.name.toLowerCase(), h.value],
-    ),
-  );
-  if (
-    caller.mailboxKind !== "self_owned" &&
-    !messageMatchesAlias(headers, caller.aliasEmail)
-  ) {
-    return new Response(JSON.stringify({ error: "not_yours" }), {
-      status: 403,
-      headers: { ...corsHeaders(), "Content-Type": "application/json" },
-    });
+  const headers = messageHeadersToRecord(meta.payload?.headers);
+  if (caller.mailboxKind !== "self_owned") {
+    const isDraft = Array.isArray(meta.labelIds) &&
+      meta.labelIds.includes("DRAFT");
+    const allowed = isDraft
+      ? draftMatchesAlias(headers, caller.aliasEmail)
+      : messageMatchesAlias(headers, caller.aliasEmail);
+    if (!allowed) {
+      return new Response(JSON.stringify({ error: "not_yours" }), {
+        status: 403,
+        headers: { ...corsHeaders(), "Content-Type": "application/json" },
+      });
+    }
   }
 
   // Fetch raw RFC 822. Gmail returns it as base64url-encoded text in the

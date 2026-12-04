@@ -2,11 +2,10 @@
 // Gmail expires watches within 7 days; pg_cron hits this daily so we
 // always have ~6+ days of headroom on every mailbox.
 //
-// Mailboxes:
-//   - shared_alias: one watch on crm@moyoungdemocrats.org (covers all 15
-//     shared aliases).
-//   - self_owned: one watch per row (Andrew/Dustin/Landon — each has their
-//     own Workspace seat and own Gmail mailbox).
+// Mailboxes (deduplicated by enumerateWatchedMailboxes):
+//   - andrew@moyoungdemocrats.org: Andrew's self_owned seat PLUS all 16
+//     shared_alias execs (one users.watch covers both).
+//   - dustin@moyoungdemocrats.org: Dustin's self_owned seat.
 //
 // Deployed --no-verify-jwt because there are no caller-controlled inputs.
 // Per-mailbox failures are logged and isolated — one failed renew does not

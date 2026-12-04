@@ -1,13 +1,13 @@
 // Returns the caller's verified Gmail send-as identities, used by the
 // composer's "From:" picker.
 //
-// shared_alias mailboxes (15 execs sharing crm@): only their single
+// shared_alias mailboxes (16 execs sharing andrew@): only their single
 // alias_email is returned. The shared mailbox has many sendAs entries
 // (one per provisioned exec), but exposing the full list to one exec
 // would let them spoof any other exec's From: address — the trust
 // boundary keeps each exec pinned to their own alias.
 //
-// self_owned mailboxes (Andrew/Dustin/Landon): the entire Gmail
+// self_owned mailboxes (Andrew/Dustin): the entire Gmail
 // settings.sendAs list is returned, filtered to verificationStatus=
 // "accepted". The mailbox owner is allowed to send AS any verified
 // identity on their own seat.

@@ -1,11 +1,11 @@
-// mail-permanent-delete: hard-deletes Gmail messages on the shared crm@
-// mailbox via users.messages.delete after per-message alias verification
-// AND a "must be in TRASH/SPAM" safety gate.
+// mail-permanent-delete: hard-deletes Gmail messages on the caller's mailbox
+// via users.messages.delete after per-message alias verification (for
+// shared_alias callers on andrew@) AND a "must be in TRASH/SPAM" safety gate.
 //
 // TRUST BOUNDARY: For each requested messageId we fetch metadata headers +
 // labelIds and confirm:
 //   1. The caller's alias appears in From/To/Cc/Bcc/Delivered-To
-//      (`messageMatchesAlias`).
+//      (`messageMatchesAlias`), or strictly From: for drafts.
 //   2. The message is currently labeled TRASH or SPAM (NOT INBOX).
 //
 // users.messages.delete is permanent and bypasses Gmail's 30-day Trash
@@ -25,7 +25,11 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -107,15 +111,12 @@ Deno.serve(async (req) => {
       }
       const m = await r.json();
       if (!isSelfOwned) {
-        const headers = Object.fromEntries(
-          (m.payload?.headers ?? []).map(
-            (h: { name: string; value: string }) => [
-              h.name.toLowerCase(),
-              h.value,
-            ],
-          ),
-        );
-        const aliasOk = messageMatchesAlias(headers, caller.aliasEmail);
+        const headers = messageHeadersToRecord(m.payload?.headers);
+        const isDraft = Array.isArray(m.labelIds) &&
+          m.labelIds.includes("DRAFT");
+        const aliasOk = isDraft
+          ? draftMatchesAlias(headers, caller.aliasEmail)
+          : messageMatchesAlias(headers, caller.aliasEmail);
         if (!aliasOk) {
           return { id, authorized: false, reason: "alias_mismatch" };
         }

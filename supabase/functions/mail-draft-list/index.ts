@@ -8,7 +8,10 @@
 
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -50,6 +53,11 @@ Deno.serve(async (req) => {
   const isSelfOwned = caller.mailboxKind === "self_owned";
 
   const params = new URLSearchParams({ maxResults: String(maxResults) });
+  if (!isSelfOwned) {
+    // Server-side From: clamp so shared_alias callers only retrieve their own
+    // drafts even when the shared mailbox owner has many personal drafts.
+    params.set("q", `from:${caller.aliasEmail}`);
+  }
   if (pageToken) params.set("pageToken", pageToken);
   const listRes = await fetch(`${GMAIL_API}/drafts?${params}`, {
     headers: { Authorization: `Bearer ${tok}` },
@@ -74,14 +82,10 @@ Deno.serve(async (req) => {
     );
     if (!r.ok) return null;
     const d = await r.json();
-    const headers = Object.fromEntries(
-      (d.message?.payload?.headers ?? []).map(
-        (h: { name: string; value: string }) => [h.name.toLowerCase(), h.value],
-      ),
-    );
-    // TRUST BOUNDARY: shared_alias must match caller's alias on From:.
+    const headers = messageHeadersToRecord(d.message?.payload?.headers);
+    // TRUST BOUNDARY: shared_alias must match caller's alias strictly on From:.
     // Self_owned skips — every draft in the mailbox is the caller's.
-    if (!isSelfOwned && !messageMatchesAlias(headers, caller.aliasEmail)) {
+    if (!isSelfOwned && !draftMatchesAlias(headers, caller.aliasEmail)) {
       return null;
     }
     return {

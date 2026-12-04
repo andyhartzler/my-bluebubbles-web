@@ -1,6 +1,10 @@
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 import { resolveCaller } from "../_shared/alias-resolver.ts";
-import { messageMatchesAlias } from "../_shared/email-utils.ts";
+import {
+  draftMatchesAlias,
+  messageHeadersToRecord,
+  messageMatchesAlias,
+} from "../_shared/email-utils.ts";
 
 import { handleCors, corsHeaders } from "../_shared/cors.ts";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -38,16 +42,14 @@ Deno.serve(async (req) => {
 
   // TRUST BOUNDARY: exact-match alias check (review §C2-C4).
   // Self_owned mailboxes skip — every message in their mailbox is theirs.
+  // Unsent drafts require a strict From: match.
   if (caller.mailboxKind !== "self_owned") {
-    const headers = Object.fromEntries(
-      (m.payload?.headers ?? []).map(
-        (h: { name: string; value: string }) => [
-          h.name.toLowerCase(),
-          h.value,
-        ],
-      ),
-    );
-    if (!messageMatchesAlias(headers, caller.aliasEmail)) {
+    const headers = messageHeadersToRecord(m.payload?.headers);
+    const isDraft = Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT");
+    const allowed = isDraft
+      ? draftMatchesAlias(headers, caller.aliasEmail)
+      : messageMatchesAlias(headers, caller.aliasEmail);
+    if (!allowed) {
       return new Response(JSON.stringify({ error: "not_yours" }), {
         status: 403,
         headers: { ...corsHeaders(), "Content-Type": "application/json" },
