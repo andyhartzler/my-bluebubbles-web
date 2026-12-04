@@ -175,14 +175,21 @@ class SessionTimeoutService {
     final expired = await isSessionExpired();
 
     if (expired) {
+      debugPrint('Signing out user due to session expiration');
+      // gotrue clears the local session before making the logout POST and
+      // rethrows network/CORS/5xx failures. Do not let a failed logout POST
+      // prevent local teardown or leave the UI looking authenticated.
       try {
-        debugPrint('Signing out user due to session expiration');
         await Supabase.instance.client.auth.signOut();
-        await clearSession();
-        return true;
       } catch (e) {
-        debugPrint('Error signing out: $e');
+        debugPrint('Error signing out during expiration check, continuing: $e');
       }
+      try {
+        await clearSession();
+      } catch (e) {
+        debugPrint('Error clearing session timestamps: $e');
+      }
+      return true;
     }
 
     return false;

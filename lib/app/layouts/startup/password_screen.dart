@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:universal_html/html.dart' as html;
 import 'package:bluebubbles/providers/user_session_provider.dart';
+import 'package:bluebubbles/services/auth_error_helpers.dart';
 import 'package:bluebubbles/services/auth_refresh_guard.dart';
 import 'package:bluebubbles/services/session_timeout_service.dart';
 
@@ -61,6 +62,30 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
   Timer? _resendTimer;
   String? _phoneForCode; // E.164 number the SMS code was sent to
   bool _phoneCodeFlow = false; // the pending code is an SMS code, not an email one
+
+  /// Seconds left before the EMAIL code can be requested again.
+  ///
+  /// Kept separate from `_resendCooldown` (the Twilio SMS throttle) so an SMS
+  /// cooldown can never block the email fallback. Started after every
+  /// successful send and corrected to GoTrue's own wait duration if a 429
+  /// arrives.
+  int _emailResendCooldown = 0;
+  Timer? _emailResendTimer;
+
+  /// Lowercased email address that `_emailResendCooldown` belongs to.
+  ///
+  /// Distinct from `_lastEmailCodeSentTo` (which tracks whether a code actually
+  /// reached this mailbox): GoTrue may refuse an address this device never
+  /// received a code for (e.g., from another device or a broader rate limit).
+  String? _emailCooldownFor;
+
+  /// GoTrue's default per-address OTP interval in seconds.
+  static const int _emailSendIntervalSeconds = 60;
+
+  /// Lowercased email address the last email code was successfully sent to,
+  /// remembered across "← Back to email entry" so a rate-limited resend can
+  /// restore the 6-digit code box instead of stranding the user.
+  String? _lastEmailCodeSentTo;
 
   @override
   void initState() {
@@ -140,6 +165,9 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
               _showCodeInput = false;
               _codeController.clear();
               _emailForCode = null;
+              // The code that signed them in is spent; forget it so a later
+              // 429 never offers to restore the code screen for a consumed code.
+              _lastEmailCodeSentTo = null;
             });
           }
           break;
@@ -160,6 +188,7 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
             _isVerifyingCode = false;
             _codeController.clear();
             _emailForCode = null;
+            _lastEmailCodeSentTo = null;
           });
           break;
         default:
@@ -173,8 +202,8 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
   /// so the most recent error is replayed to every later subscriber.
   ///
   /// A magic link opened in a browser that never held the PKCE code verifier
-  /// (a different browser, a private window, or after site data was cleared)
-  /// fails inside supabase_flutter's own deep-link handler during
+  /// (already used, a different browser, a private window, or after site data
+  /// was cleared) fails inside supabase_flutter's own deep-link handler during
   /// `Supabase.initialize()`, which catches it and routes it to this stream.
   /// That is long before this widget exists, so this handler is the only place
   /// the member can ever be told. Without it the replay reached a subscription
@@ -183,12 +212,18 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
   /// form. Refs FLUTTER-Q.
   void _onAuthStreamError(Object error) {
     if (!mounted) return;
+    final raw = error is AuthException ? error.message : error.toString();
+    final isPkceVerifierError = raw.toLowerCase().contains('code verifier');
     setState(() {
       _isCheckingSession = false;
       _isAuthenticated = false;
-      _errorMessage = _mapErrorMessage(
-        error is AuthException ? error.message : error.toString(),
-      );
+      if (isPkceVerifierError) {
+        // The member clicked an email magic link, so put them on the email
+        // form that the error message refers to (phone sign-in remains one tap
+        // below).
+        _phoneMode = false;
+      }
+      _errorMessage = _mapErrorMessage(raw);
     });
   }
 
@@ -203,24 +238,39 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
 
     _codeController.clear();
 
-    // Check if session has expired (only for non-PWA users)
-    if (hasSession) {
-      final expired = await _sessionService.isSessionExpired();
-      if (expired) {
-        debugPrint('Session expired on bootstrap - signing out');
-        await client.auth.signOut();
-        await _sessionService.clearSession();
-        hasSession = false;
-        if (mounted) {
-          setState(() {
-            _sessionExpired = true;
-            _errorMessage = 'Your session has expired. Please sign in again.';
-          });
+    try {
+      // Check if session has expired (only for non-PWA users)
+      if (hasSession) {
+        final expired = await _sessionService.isSessionExpired();
+        if (expired) {
+          debugPrint('Session expired on bootstrap - signing out');
+          // gotrue swallows 401, 403 and 404 from the logout POST, but it
+          // rethrows everything else (network/CORS AuthRetryableFetchException
+          // with null statusCode, or 5xx). Letting that escape skips clearing
+          // _isCheckingSession and pins the app on the loading splash forever.
+          // gotrue already removed the local session before making that call.
+          try {
+            await client.auth.signOut();
+          } catch (error) {
+            debugPrint('Sign-out on expired session failed, continuing: $error');
+          }
+          await _sessionService.clearSession();
+          hasSession = false;
+          if (mounted) {
+            setState(() {
+              _sessionExpired = true;
+              _errorMessage = 'Your session has expired. Please sign in again.';
+            });
+          }
+        } else {
+          // Session is valid - record activity
+          await _sessionService.recordActivity();
         }
-      } else {
-        // Session is valid - record activity
-        await _sessionService.recordActivity();
       }
+    } catch (error) {
+      // Guard against local storage/SharedPreferences errors leaving
+      // _isCheckingSession stuck true on startup.
+      debugPrint('Session bootstrap check failed, continuing: $error');
     }
 
     if (!mounted) return;
@@ -250,6 +300,7 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
     _authSubscription?.cancel();
     _visibilitySubscription?.cancel();
     _resendTimer?.cancel();
+    _emailResendTimer?.cancel();
     _emailController.dispose();
     _phoneController.dispose();
     _codeController.dispose();
@@ -265,6 +316,19 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
       setState(() {
         _errorMessage = 'Authentication service is unavailable. Please try again later.';
       });
+      return;
+    }
+
+    // Re-entrancy guard: the email field's onSubmitted calls this directly and
+    // stays enabled during the async request, so pressing Enter twice would
+    // fire two concurrent /auth/v1/otp POSTs and trigger a 429 on the second.
+    if (_isSending) return;
+
+    // Enforce the email throttle on the send itself (not just the button),
+    // matching _sendPhoneCode so every path (including Back → Enter) passes
+    // through it.
+    if (_emailSendHeld) {
+      _refuseEmailResend(_emailResendCooldown);
       return;
     }
 
@@ -334,12 +398,15 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
         shouldCreateUser: false,
       );
       if (!mounted) return;
+      final normalizedEmail = email.toLowerCase();
       setState(() {
         _successMessage = 'Check your email';
         _showCodeInput = true;
         _emailForCode = email;
+        _lastEmailCodeSentTo = normalizedEmail;
         _codeController.clear();
       });
+      _startEmailResendCooldown(_emailSendIntervalSeconds, normalizedEmail);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _showCodeInput) {
           _codeFocusNode.requestFocus();
@@ -347,6 +414,16 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
       });
     } on AuthException catch (error) {
       if (!mounted) return;
+
+      // Handle GoTrue rate limits first so we do not fall through to the
+      // generic error handler that tears down the 6-digit code input and
+      // strands the user while a valid code is still sitting in their inbox.
+      if (isOtpRateLimit(error)) {
+        final waitSeconds = parseOtpRateLimitSeconds(error.message);
+        _startEmailResendCooldown(waitSeconds, email.toLowerCase());
+        _refuseEmailResend(waitSeconds);
+        return;
+      }
 
       String errorMessage;
 
@@ -570,6 +647,11 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
       return;
     }
 
+    // Re-entrancy guard: the phone field's onSubmitted calls this directly and
+    // stays enabled during the request, so repeated Enter presses would fire
+    // concurrent verify-phone calls against Twilio Verify's 5-send cap.
+    if (_isSending) return;
+
     // THE THROTTLE IS NOT JUST A DISABLED BUTTON.
     //
     // Twilio Verify caps a single verification at 5 sends (error 60203) and
@@ -725,6 +807,63 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
     }
   }
 
+  /// True when the address currently typed is the one the email cooldown
+  /// belongs to. GoTrue's OTP interval is per mailbox, not per device, so one
+  /// user requesting a code on a shared device never disables the send button
+  /// for the next person typing their own address.
+  bool get _emailSendHeld =>
+      _emailResendCooldown > 0 &&
+      _emailCooldownFor != null &&
+      _emailCooldownFor == _emailController.text.trim().toLowerCase();
+
+  /// Refuse another email code for [waitSeconds], and when a code was already
+  /// sent to the currently typed address, restore the 6-digit code input box
+  /// instead of stranding the user on the email entry form.
+  void _refuseEmailResend(int waitSeconds) {
+    final typed = _emailController.text.trim().toLowerCase();
+    final holdsCode = _lastEmailCodeSentTo != null && _lastEmailCodeSentTo == typed;
+    setState(() {
+      _successMessage = null;
+      _errorMessage = holdsCode
+          ? 'Wait ${waitSeconds}s before asking for another code. If the one '
+              'we already emailed you has not expired it still works, so try '
+              'it below first.'
+          : 'Wait ${waitSeconds}s before requesting another sign-in code.';
+      if (holdsCode) {
+        _showCodeInput = true;
+        _emailForCode = _lastEmailCodeSentTo;
+        _phoneCodeFlow = false;
+      } else {
+        _showCodeInput = false;
+        _emailForCode = null;
+      }
+    });
+    if (holdsCode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showCodeInput) _codeFocusNode.requestFocus();
+      });
+    }
+  }
+
+  /// Start the per-address email resend cooldown for [seconds]. Kept separate
+  /// from `_startResendCooldown` so the SMS timer stays independent, and
+  /// survives mode switches and "← Back".
+  void _startEmailResendCooldown(int seconds, String forEmail) {
+    _emailResendTimer?.cancel();
+    setState(() {
+      _emailResendCooldown = seconds;
+      _emailCooldownFor = forEmail;
+    });
+    _emailResendTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      setState(() => _emailResendCooldown--);
+      if (_emailResendCooldown <= 0) t.cancel();
+    });
+  }
+
   void _startResendCooldown() {
     _resendTimer?.cancel();
     setState(() => _resendCooldown = 30);
@@ -758,65 +897,7 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
     });
   }
 
-  String _mapErrorMessage(String raw) {
-    // Callers pass both URL-encoded query parameters and raw server/SDK
-    // messages. Percent-decoding raw prose throws FormatException on a stray
-    // '%', and from the auth-stream handler that throw would land right back
-    // in the zone as the unhandled error this mapping exists to prevent.
-    String decoded;
-    try {
-      decoded = Uri.decodeComponent(raw).trim();
-    } on FormatException {
-      decoded = raw.trim();
-    }
-    final normalized = decoded.toLowerCase();
-
-    // Pass through specific messages from our edge function
-    if (normalized.contains('not currently a member of any committees') ||
-        normalized.contains('not currently a member of any active committees') ||
-        normalized.contains('does not have workspace access enabled') ||
-        normalized.contains('do not have workspace access enabled') ||
-        normalized.contains('not associated with a missouri young democrats member')) {
-      return decoded;
-    }
-
-    if (normalized.contains('unexpected_failure') || normalized.contains('403')) {
-      return 'Unable to verify access for this email. If you believe this is an error, please contact info@moyoungdemocrats.org';
-    }
-
-    if (normalized.contains('signups not allowed') ||
-        (normalized.contains('signup') && normalized.contains('not allowed'))) {
-      return 'This email is not associated with a Missouri Young Democrats member. If you believe this is an error, please contact info@moyoungdemocrats.org';
-    }
-
-    if (normalized.contains('not found in our system') || normalized.contains('email not found')) {
-      return 'This email is not associated with a Missouri Young Democrats member. If you believe this is an error, please contact info@moyoungdemocrats.org';
-    }
-
-    if (normalized.contains('unknown_member') || normalized.contains('member_not_found')) {
-      return 'This email is not associated with a Missouri Young Democrats member. If you believe this is an error, please contact info@moyoungdemocrats.org';
-    }
-
-    // The PKCE code verifier is written to the localStorage of the browser
-    // that asked for the link and read back when the link is opened. Opening
-    // the link somewhere else leaves nothing to exchange the code against.
-    // That is a recoverable situation for the member, not a fault, so say
-    // what to do about it instead of showing the SDK's storage wording.
-    if (normalized.contains('code verifier')) {
-      return 'This sign-in link has to be opened in the same browser you '
-          'requested it from. Request a new link below and open it here.';
-    }
-
-    if (normalized.contains('auth_failed') || normalized.contains('expired')) {
-      return 'That sign-in link was invalid or expired. Request a new link to continue.';
-    }
-
-    if (decoded.isEmpty) {
-      return 'Unable to send the sign-in link. Please try again.';
-    }
-
-    return decoded;
-  }
+  String _mapErrorMessage(String raw) => mapAuthErrorMessage(raw);
 
   List<Widget> _buildCodeEntrySection(ThemeData theme) {
     return [
@@ -1065,7 +1146,12 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
                                       enabled: !_showCodeInput,
                                       onSubmitted: (_) => _sendMagicLink(),
                                       onChanged: (_) {
-                                        if (_errorMessage != null) {
+                                        // Rebuild while an email cooldown is
+                                        // active so the send button tracks
+                                        // _emailSendHeld for the address
+                                        // actually typed (not another user's).
+                                        if (_errorMessage != null ||
+                                            _emailResendCooldown > 0) {
                                           setState(() {
                                             _errorMessage = null;
                                           });
@@ -1121,14 +1207,14 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
                                   if (!_showCodeInput) ...[
                                     const SizedBox(height: 16),
                                     FilledButton.icon(
-                                      // Gated on the SMS cooldown too, not
-                                      // just on _isSending. _sendPhoneCode
-                                      // now refuses while the cooldown runs,
-                                      // and a button that looks live but does
-                                      // nothing is worse than a disabled one
-                                      // that says how long is left.
+                                      // Gated on the active cooldown (SMS or
+                                      // per-address email), not just _isSending,
+                                      // so the button reflects the timer rather
+                                      // than appearing live and refusing on tap.
                                       onPressed: (_isSending ||
-                                              (_phoneMode && _resendCooldown > 0))
+                                              (_phoneMode
+                                                  ? _resendCooldown > 0
+                                                  : _emailSendHeld))
                                           ? null
                                           : () {
                                               FocusScope.of(context).unfocus();
@@ -1151,7 +1237,9 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
                                               ? (_resendCooldown > 0
                                                   ? 'Text me a code in ${_resendCooldown}s'
                                                   : 'Text me a code')
-                                              : 'Send magic link')),
+                                              : (_emailSendHeld
+                                                  ? 'Send magic link in ${_emailResendCooldown}s'
+                                                  : 'Send magic link'))),
                                       style: FilledButton.styleFrom(
                                         backgroundColor: const Color(0xFF32A6DE),
                                         padding: const EdgeInsets.symmetric(vertical: 16),
