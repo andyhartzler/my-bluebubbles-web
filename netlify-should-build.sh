@@ -27,6 +27,18 @@ if [ -z "${CACHED_COMMIT_REF:-}" ] || [ -z "${COMMIT_REF:-}" ]; then
   exit 1
 fi
 
+# Equal refs mean Netlify had no build cache, NOT that nothing changed: per
+# the Netlify docs, "when a build runs without cache, CACHED_COMMIT_REF will be
+# the same as the COMMIT_REF". Skipping here deadlocks production, because a
+# skipped build never repopulates the cache, so every later push sees equal
+# refs again. That is exactly what happened: from d8940f1 until 2026-12-04
+# every master build, including PRs #901 and #902, was cancelled as "no content
+# change" and moyd.app kept serving d8940f1.
+if [ "$CACHED_COMMIT_REF" = "$COMMIT_REF" ]; then
+  echo "cached ref equals commit ref (no build cache), building"
+  exit 1
+fi
+
 # If the diff itself fails (shallow clone, force push, rewritten history) we do
 # not know what changed, so build.
 if ! CHANGED=$(git diff --name-only "$CACHED_COMMIT_REF" "$COMMIT_REF" 2>/dev/null); then
