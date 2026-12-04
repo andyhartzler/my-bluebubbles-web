@@ -4,7 +4,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const PROJECT_REF = "faajpcarasilbfndzkmd";
-const MGMT_BASE = `https://api.supabase.com/v1/projects/${PROJECT_REF}/analytics/endpoints/logs.all`;
+// The ClickHouse-backed unified logs endpoint. Its predecessor, logs.all
+// (BigQuery dialect, one table per source), was removed on 2026-09-23 and
+// answers 410 Gone. Every source is now a row in one `logs` table, filtered by
+// the `source` column, with nested fields flattened into the `log_attributes`
+// map under dotted keys. SQL must be ClickHouse dialect and must name its
+// columns: `select *` is rejected.
+const MGMT_BASE = `https://api.supabase.com/v1/projects/${PROJECT_REF}/analytics/endpoints/logs`;
 
 const CRON_SECRET = Deno.env.get("RELAY_CRON_SECRET") ?? "";
 const MGMT_TOKEN = Deno.env.get("MGMT_API_TOKEN") ?? "";
@@ -139,6 +145,12 @@ async function queryLogs<T>(sql: string, startIso: string, endIso: string): Prom
     }
     if (res.ok) {
       const data = await res.json();
+      // A rejected query (bad column, bad dialect) still answers 200, with
+      // the reason in `error` and no `result`. Reading only `result` would
+      // turn every broken query into a silently empty window.
+      if (data.error) {
+        throw new Error(`logs query rejected: ${String(data.error).slice(0, 200)}`);
+      }
       return (data.result ?? []) as T[];
     }
     // Body must be consumed either way so the connection is not left open.
@@ -332,24 +344,27 @@ Deno.serve(async (req: Request) => {
     const startIso = start.toISOString();
     const endIso = cappedEnd.toISOString();
 
+    // A missing map key reads as '', hence nullIf where the row type is nullable.
+    // edge_logs no longer carries x_real_ip; cf_connecting_ip is the client.
     const EDGE_SQL = `
-      select cast(t.timestamp as string) as ts, r.method as method, r.path as path,
-             resp.status_code as status, h.x_real_ip as ip
-      from edge_logs t
-      cross join unnest(t.metadata) m
-      cross join unnest(m.request) r
-      cross join unnest(m.response) resp
-      cross join unnest(r.headers) h
-      where resp.status_code >= 400
+      select toString(timestamp) as ts,
+             log_attributes['request.method'] as method,
+             log_attributes['request.path'] as path,
+             toInt32OrZero(log_attributes['response.status_code']) as status,
+             nullIf(log_attributes['request.headers.cf_connecting_ip'], '') as ip
+      from logs
+      where source = 'edge_logs'
+        and toInt32OrZero(log_attributes['response.status_code']) >= 400
       limit 1000`;
-    const TOTAL_SQL = `select count(*) as total from edge_logs t`;
+    const TOTAL_SQL = `select count() as total from logs where source = 'edge_logs'`;
     const PG_SQL = `
-      select cast(t.timestamp as string) as ts, p.error_severity as sev,
-             t.event_message as msg, p.application_name as app
-      from postgres_logs t
-      cross join unnest(t.metadata) m
-      cross join unnest(m.parsed) p
-      where p.error_severity in ('ERROR','FATAL','PANIC')
+      select toString(timestamp) as ts,
+             log_attributes['parsed.error_severity'] as sev,
+             event_message as msg,
+             nullIf(log_attributes['parsed.application_name'], '') as app
+      from logs
+      where source = 'postgres_logs'
+        and log_attributes['parsed.error_severity'] in ('ERROR','FATAL','PANIC')
       limit 200`;
 
     const [edgeRows, totalRows, pgRows] = await Promise.all([
