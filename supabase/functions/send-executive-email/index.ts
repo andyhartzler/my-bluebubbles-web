@@ -9,7 +9,7 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
 async function sendViaSMTP(to: string, subject: string, htmlBody: string) {
-  const conn = await Deno.connect({
+  let activeConn: Deno.Conn = await Deno.connect({
     hostname: "smtp.gmail.com",
     port: 587
   });
@@ -17,56 +17,66 @@ async function sendViaSMTP(to: string, subject: string, htmlBody: string) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
-  async function send(data: string) {
-    await conn.write(encoder.encode(data + "\r\n"));
+  async function writeAll(conn: Deno.Conn, data: string) {
+    const bytes = encoder.encode(data + "\r\n");
+    let offset = 0;
+    while (offset < bytes.length) {
+      offset += await conn.write(bytes.subarray(offset));
+    }
   }
 
-  async function read() {
-    const buf = new Uint8Array(1024);
-    const n = await conn.read(buf);
-    return decoder.decode(buf.subarray(0, n || 0));
+  // Read a complete SMTP response (handles multi-line 250-... responses cleanly).
+  async function readResponse(conn: Deno.Conn): Promise<string> {
+    let response = "";
+    const buf = new Uint8Array(4096);
+    while (true) {
+      const n = await conn.read(buf);
+      if (n === null) break;
+      response += decoder.decode(buf.subarray(0, n));
+      const lines = response.split("\r\n");
+      if (lines.length >= 2 && lines[lines.length - 1] === "") {
+        const lastLine = lines[lines.length - 2];
+        if (/^\d{3} /.test(lastLine)) break;
+      }
+    }
+    return response;
+  }
+
+  function expectCode(step: string, response: string, code: string) {
+    const lines = response.trim().split(/\r?\n/);
+    const lastLine = lines[lines.length - 1] ?? "";
+    if (!lastLine.startsWith(code)) {
+      throw new Error(`SMTP ${step} failed: ${lastLine.slice(0, 200)}`);
+    }
   }
 
   try {
-    await read();
-    await send(`EHLO localhost`);
-    await read();
-    await send("STARTTLS");
-    await read();
+    expectCode("greeting", await readResponse(activeConn), "220");
+    await writeAll(activeConn, "EHLO localhost");
+    expectCode("EHLO", await readResponse(activeConn), "250");
+    await writeAll(activeConn, "STARTTLS");
+    expectCode("STARTTLS", await readResponse(activeConn), "220");
 
-    const tlsConn = await Deno.startTls(conn, {
+    // Deno.startTls consumes the plain TcpConn; track the TLS connection as active.
+    activeConn = await Deno.startTls(activeConn as Deno.TcpConn, {
       hostname: "smtp.gmail.com"
     });
 
-    async function tlsSend(data: string) {
-      await tlsConn.write(encoder.encode(data + "\r\n"));
-    }
+    await writeAll(activeConn, "EHLO localhost");
+    expectCode("TLS EHLO", await readResponse(activeConn), "250");
+    await writeAll(activeConn, "AUTH LOGIN");
+    expectCode("AUTH LOGIN", await readResponse(activeConn), "334");
+    await writeAll(activeConn, btoa(GMAIL_USER!));
+    expectCode("AUTH user", await readResponse(activeConn), "334");
+    await writeAll(activeConn, btoa(GMAIL_APP_PASSWORD!));
+    expectCode("AUTH pass", await readResponse(activeConn), "235");
 
-    async function tlsRead() {
-      const buf = new Uint8Array(1024);
-      const n = await tlsConn.read(buf);
-      return decoder.decode(buf.subarray(0, n || 0));
-    }
-
-    await tlsSend("EHLO localhost");
-    await tlsRead();
-    await tlsSend("AUTH LOGIN");
-    await tlsRead();
-    await tlsSend(btoa(GMAIL_USER!));
-    await tlsRead();
-    await tlsSend(btoa(GMAIL_APP_PASSWORD!));
-    const authResponse = await tlsRead();
-
-    if (!authResponse.includes("235")) {
-      throw new Error("Authentication failed");
-    }
-
-    await tlsSend(`MAIL FROM:<${GMAIL_FROM}>`);
-    await tlsRead();
-    await tlsSend(`RCPT TO:<${to}>`);
-    await tlsRead();
-    await tlsSend("DATA");
-    await tlsRead();
+    await writeAll(activeConn, `MAIL FROM:<${GMAIL_FROM}>`);
+    expectCode("MAIL FROM", await readResponse(activeConn), "250");
+    await writeAll(activeConn, `RCPT TO:<${to}>`);
+    expectCode("RCPT TO", await readResponse(activeConn), "250");
+    await writeAll(activeConn, "DATA");
+    expectCode("DATA", await readResponse(activeConn), "354");
 
     const emailContent = [
       `From: Missouri Young Democrats <${GMAIL_FROM}>`,
@@ -79,15 +89,17 @@ async function sendViaSMTP(to: string, subject: string, htmlBody: string) {
       "."
     ].join("\r\n");
 
-    await tlsSend(emailContent);
-    await tlsRead();
-    await tlsSend("QUIT");
-    tlsConn.close();
+    await writeAll(activeConn, emailContent);
+    expectCode("message body", await readResponse(activeConn), "250");
+    await writeAll(activeConn, "QUIT");
 
     return true;
-  } catch (error) {
-    conn.close();
-    throw error;
+  } finally {
+    try {
+      activeConn.close();
+    } catch {
+      // Connection may already be closed by peer or consumed by startTls.
+    }
   }
 }
 
