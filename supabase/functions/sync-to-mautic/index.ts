@@ -174,6 +174,24 @@ async function findContactByEmail(email: string): Promise<number | null> {
   }
 }
 
+// Mautic text fields carry a char_length_limit, 64 by default, and Mautic
+// rejects the WHOLE contact with a 400 when any one value exceeds it
+// ("address1: ... too long, max 64 chars", 2026-11-25). A long street address
+// is not a reason to drop a contact, so every free-text value is cut to the
+// limit before it is sent. email is exempt: it is an email-type field, and a
+// truncated email address would be a different, wrong address.
+const MAUTIC_TEXT_LIMIT = 64;
+
+function fitMauticLimits(data: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(data)) {
+    out[key] = typeof value === "string" && key !== "email"
+      ? value.trim().slice(0, MAUTIC_TEXT_LIMIT).trim()
+      : value;
+  }
+  return out;
+}
+
 // Create or update contact in Mautic
 async function upsertContact(data: any, existingId?: number): Promise<number> {
   let endpoint = "contacts/new";
@@ -187,7 +205,7 @@ async function upsertContact(data: any, existingId?: number): Promise<number> {
     console.log(`Creating new contact for: ${data.email}`);
   }
 
-  const result = await mauticRequest(endpoint, method, data);
+  const result = await mauticRequest(endpoint, method, fitMauticLimits(data));
   console.log(`Contact upsert successful, Mautic ID: ${result.contact.id}`);
   return result.contact.id;
 }
