@@ -639,12 +639,13 @@ class LegislationService {
     String? party,
     String? searchQuery,
     bool? hasLeadershipRole,
+    bool isCurrent = true,
     int limit = 200,
   }) async {
     var query = _supabase
         .from('legislation_legislators')
         .select()
-        .eq('is_current', true);
+        .eq('is_current', isCurrent);
 
     if (chamber != null) {
       query = query.eq('chamber', chamber);
@@ -942,21 +943,21 @@ class LegislationService {
 
   // ==================== STATISTICS ====================
 
-  /// Get pre-computed cached statistics from legislation_statistics table
-  /// This is MUCH faster than computing stats on the fly (~1ms vs 100-500ms)
-  Future<LegislationStats> getCachedStatistics() async {
-    try {
-      final response = await _supabase
-          .from('legislation_statistics')
-          .select()
-          .single();
-
+  /// Statistics for one session.
+  ///
+  /// The pre-computed `legislation_statistics` row (~1ms) is scoped to the
+  /// active session only, so it is used when it matches; any other session is
+  /// computed by the `get_legislation_statistics(session_filter)` RPC, which
+  /// covers the KPI counts but not the leaderboards.
+  Future<LegislationStats> getSessionStatistics(String session) async {
+    final response = await _supabase
+        .from('legislation_statistics')
+        .select()
+        .maybeSingle();
+    if (response != null && response['current_session'] == session) {
       return LegislationStats.fromJson(response);
-    } catch (e) {
-      debugPrint('Error fetching cached statistics: $e');
-      // Fall back to RPC method
-      return getStatistics();
     }
+    return getStatistics(session: session);
   }
 
   /// Get quick stats subset for dashboards (smaller payload)
@@ -1167,12 +1168,14 @@ class LegislationService {
   /// Returns bills where AI recommends a specific position (support, oppose, watching, neutral)
   Future<List<TrackedBill>> getBillsByAiPositionRecommendation({
     required String position,
+    required String session,
     int limit = 50,
   }) async {
     final response = await _supabase
         .from('legislation_tracked_bills')
         .select(_listSelectColumns)
         .eq('is_archived', false)
+        .eq('session', session)
         .eq('ai_position_recommendation', position)
         .order('ai_analyzed_at', ascending: false)
         .limit(limit);
@@ -1186,12 +1189,14 @@ class LegislationService {
   /// Returns bills where AI recommends a specific priority (critical, high, medium, low)
   Future<List<TrackedBill>> getBillsByAiPriorityRecommendation({
     required String priority,
+    required String session,
     int limit = 50,
   }) async {
     final response = await _supabase
         .from('legislation_tracked_bills')
         .select(_listSelectColumns)
         .eq('is_archived', false)
+        .eq('session', session)
         .eq('ai_priority_recommendation', priority)
         .order('ai_analyzed_at', ascending: false)
         .limit(limit);
@@ -1202,7 +1207,10 @@ class LegislationService {
   }
 
   /// Get bipartisan bills - bills with sponsors from both Democrat and Republican parties
-  Future<List<TrackedBill>> getBipartisanBills({int limit = 10000}) async {
+  Future<List<TrackedBill>> getBipartisanBills({
+    required String session,
+    int limit = 10000,
+  }) async {
     // First get bill IDs that have both Democrat and Republican sponsors
     final bipartisanBillIds = await _supabase.rpc('get_bipartisan_bill_ids');
 
@@ -1219,6 +1227,7 @@ class LegislationService {
         .from('legislation_tracked_bills')
         .select(_listSelectColumns)
         .eq('is_archived', false)
+        .eq('session', session)
         .inFilter('id', billIds)
         .order('latest_action_date', ascending: false)
         .limit(limit);

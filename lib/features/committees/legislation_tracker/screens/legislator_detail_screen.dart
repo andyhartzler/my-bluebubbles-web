@@ -8,6 +8,8 @@ import '../models/legislator.dart';
 import '../models/tracked_bill.dart';
 import '../providers/legislation_provider.dart';
 import '../services/legislation_service.dart';
+import '../utils/bill_helpers.dart';
+import '../utils/legislator_links.dart';
 import '../widgets/bill_card.dart';
 import 'bill_detail_screen.dart';
 
@@ -23,10 +25,15 @@ class LegislatorDetailScreen extends StatefulWidget {
   final String legislatorId;
   final String committeeId;
 
+  /// Session the sponsored-bills list opens on (when the legislator has
+  /// bills in it; otherwise their most recent session).
+  final String session;
+
   const LegislatorDetailScreen({
     super.key,
     required this.legislatorId,
     required this.committeeId,
+    required this.session,
   });
 
   @override
@@ -38,6 +45,7 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
 
   Legislator? _legislator;
   List<SponsoredBillInfo> _sponsoredBills = [];
+  String? _billSession;
   bool _isLoading = true;
   bool _isUploadingPhoto = false;
   bool _isSavingBio = false;
@@ -61,18 +69,35 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
         _service.getBillsBySponsorWithType(widget.legislatorId),
       ]);
 
+      final bills = results[1] as List<SponsoredBillInfo>;
+      final sessions = _sessionsOf(bills);
+      if (!mounted) return;
       setState(() {
         _legislator = results[0] as Legislator?;
-        _sponsoredBills = results[1] as List<SponsoredBillInfo>;
+        _sponsoredBills = bills;
+        _billSession = sessions.contains(widget.session) || sessions.isEmpty
+            ? widget.session
+            : sessions.first;
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.toString();
         _isLoading = false;
       });
     }
   }
+
+  /// Sessions with sponsored bills, newest first.
+  static List<String> _sessionsOf(List<SponsoredBillInfo> bills) {
+    final sessions = bills.map((b) => b.bill.session).toSet().toList()
+      ..sort((a, b) => b.compareTo(a));
+    return sessions;
+  }
+
+  List<SponsoredBillInfo> get _sessionBills =>
+      _sponsoredBills.where((b) => b.bill.session == _billSession).toList();
 
   Future<void> _pickAndUploadPhoto() async {
     if (_isUploadingPhoto || _legislator == null) return;
@@ -312,11 +337,17 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Quick stats pills
+                    // Quick stats pills (selected session)
                     _buildQuickStatsRow(legislator),
 
-                    // Contact section
+                    // Capitol + district contact
                     _buildContactSection(theme, legislator),
+
+                    // Website, Ballotpedia and social profiles
+                    _buildLinksSection(legislator),
+
+                    // Term, district and committee assignments
+                    _buildServiceSection(legislator),
 
                     // Biography section (always show with edit capability)
                     _buildBiographySection(theme, legislator),
@@ -449,18 +480,33 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                            color: legislator.partyColor.withOpacity(0.3),
+                            color: legislator.partyColor.withOpacity(0.85),
                             borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: legislator.partyColor.withOpacity(0.5)),
                           ),
                           child: Text(
                             legislator.party ?? 'Unknown Party',
-                            style: TextStyle(
-                              color: legislator.partyColor,
+                            style: const TextStyle(
+                              color: Colors.white,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
+                        if (!legislator.isCurrent)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: Colors.white.withOpacity(0.4)),
+                            ),
+                            child: const Text(
+                              'Former Legislator',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         // Member badge - shows if legislator is linked to a member
                         if (legislator.isMember)
                           Container(
@@ -509,17 +555,20 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                     ],
 
                     // Hometown
-                    if (legislator.homeTown != null) ...[
+                    if (legislator.hometown != null) ...[
                       const SizedBox(height: 8),
                       Row(
                         children: [
-                          const Icon(Icons.location_on, size: 14, color: Colors.white70),
+                          Icon(Icons.location_on, size: 14, color: Colors.white.withOpacity(0.85)),
                           const SizedBox(width: 4),
-                          Text(
-                            legislator.homeTown!,
-                            style: TextStyle(
-                              color: Colors.white.withOpacity(0.8),
-                              fontSize: 13,
+                          Flexible(
+                            child: Text(
+                              legislator.hometown!,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withOpacity(0.85),
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],
@@ -563,6 +612,8 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
   }
 
   Widget _buildQuickStatsRow(Legislator legislator) {
+    final bills = _sessionBills;
+    final primary = bills.where((b) => b.isPrimarySponsor).length;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Row(
@@ -570,8 +621,8 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
           Expanded(
             child: _buildStatPill(
               icon: Icons.gavel,
-              value: '${legislator.billsSponsoredCount}',
-              label: 'Bills Sponsored',
+              value: '$primary',
+              label: '$_billSession Sponsored',
               color: _momentumBlue,
             ),
           ),
@@ -579,8 +630,8 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
           Expanded(
             child: _buildStatPill(
               icon: Icons.group,
-              value: '${legislator.billsCosponsoredCount}',
-              label: 'Co-Sponsored',
+              value: '${bills.length - primary}',
+              label: '$_billSession Co-Sponsored',
               color: _grassrootsGreen,
             ),
           ),
@@ -647,15 +698,11 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
     );
   }
 
-  Widget _buildContactSection(ThemeData theme, Legislator legislator) {
-    final hasContact = legislator.capitolEmail != null ||
-        legislator.capitolPhone != null ||
-        legislator.capitolAddress != null;
-
-    if (!hasContact) return const SizedBox.shrink();
-
+  /// Dark branded card with a white title, used by every profile section.
+  Widget _buildSectionCard({required String title, required List<Widget> children}) {
     return Container(
-      margin: const EdgeInsets.all(16),
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: _unityBlue,
@@ -664,79 +711,272 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Contact',
-            style: TextStyle(
+          Text(
+            title,
+            style: const TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
               color: Colors.white,
             ),
           ),
-          const SizedBox(height: 12),
-
-          // Email
-          if (legislator.capitolEmail != null)
-            ListTile(
-              leading: CircleAvatar(
-                backgroundColor: _momentumBlue.withOpacity(0.3),
-                child: Icon(Icons.email, color: _momentumBlue),
-              ),
-              title: Text(legislator.capitolEmail!, style: const TextStyle(color: Colors.white)),
-              subtitle: Text('Capitol Email', style: TextStyle(color: Colors.white.withOpacity(0.7))),
-              onTap: () => _launchUrl('mailto:${legislator.capitolEmail}'),
-              contentPadding: EdgeInsets.zero,
-            ),
-
-          // Phone
-          if (legislator.capitolPhone != null)
-            ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Colors.green.withOpacity(0.3),
-                child: const Icon(Icons.phone, color: Colors.green),
-              ),
-              title: Text(legislator.capitolPhone!, style: const TextStyle(color: Colors.white)),
-              subtitle: Text('Capitol Phone', style: TextStyle(color: Colors.white.withOpacity(0.7))),
-              onTap: () => _launchUrl('tel:${legislator.capitolPhone}'),
-              contentPadding: EdgeInsets.zero,
-            ),
-
-          // Address
-          if (legislator.capitolAddress != null)
-            ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Colors.orange.withOpacity(0.3),
-                child: const Icon(Icons.location_on, color: Colors.orange),
-              ),
-              title: Text(legislator.capitolAddress!, style: const TextStyle(color: Colors.white)),
-              subtitle: Text(
-                legislator.room != null ? 'Room ${legislator.room}' : 'Capitol Office',
-                style: TextStyle(color: Colors.white.withOpacity(0.7)),
-              ),
-              contentPadding: EdgeInsets.zero,
-            ),
-
-          // Social media
-          if (legislator.twitter != null || legislator.facebook != null) ...[
-            Divider(height: 32, color: Colors.white.withOpacity(0.2)),
-            Row(
-              children: [
-                if (legislator.twitter != null)
-                  IconButton(
-                    icon: const Icon(Icons.alternate_email, color: Colors.white),
-                    onPressed: () => _launchUrl('https://twitter.com/${legislator.twitter}'),
-                    tooltip: 'Twitter',
-                  ),
-                if (legislator.facebook != null)
-                  IconButton(
-                    icon: const Icon(Icons.facebook, color: Colors.white),
-                    onPressed: () => _launchUrl('https://facebook.com/${legislator.facebook}'),
-                    tooltip: 'Facebook',
-                  ),
-              ],
-            ),
-          ],
+          const SizedBox(height: 8),
+          ...children,
         ],
       ),
+    );
+  }
+
+  Widget _buildSubheading(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 2),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          fontSize: 11,
+          letterSpacing: 0.8,
+          fontWeight: FontWeight.w700,
+          color: Colors.white.withOpacity(0.85),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoTile({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+    VoidCallback? onTap,
+  }) {
+    return ListTile(
+      leading: CircleAvatar(
+        backgroundColor: color.withOpacity(0.3),
+        child: Icon(icon, color: Colors.white, size: 20),
+      ),
+      title: Text(title, style: const TextStyle(color: Colors.white)),
+      subtitle: Text(subtitle, style: TextStyle(color: Colors.white.withOpacity(0.85))),
+      onTap: onTap,
+      contentPadding: EdgeInsets.zero,
+    );
+  }
+
+  Widget _buildContactSection(ThemeData theme, Legislator legislator) {
+    final room = legislator.room;
+    final capitol = <Widget>[
+      if (legislator.capitolEmail != null)
+        _buildInfoTile(
+          icon: Icons.email,
+          color: _momentumBlue,
+          title: legislator.capitolEmail!,
+          subtitle: 'Capitol Email',
+          onTap: () => _launchUrl('mailto:${legislator.capitolEmail}'),
+        ),
+      if (legislator.capitolPhone != null)
+        _buildInfoTile(
+          icon: Icons.phone,
+          color: Colors.green,
+          title: legislator.capitolPhone!,
+          subtitle: 'Capitol Phone',
+          onTap: () => _launchUrl('tel:${legislator.capitolPhone}'),
+        ),
+      if (legislator.capitolAddress != null || room != null)
+        _buildInfoTile(
+          icon: Icons.account_balance,
+          color: Colors.orange,
+          title: legislator.capitolAddress ?? 'Missouri State Capitol',
+          subtitle: room != null ? 'Capitol Office · Room $room' : 'Capitol Office',
+        ),
+      if (legislator.officeHours != null)
+        _buildInfoTile(
+          icon: Icons.schedule,
+          color: Colors.purple,
+          title: legislator.officeHours!,
+          subtitle: 'Office Hours',
+        ),
+      if (legislator.legislativeAssistant != null)
+        _buildInfoTile(
+          icon: Icons.support_agent,
+          color: Colors.teal,
+          title: legislator.legislativeAssistant!,
+          subtitle: 'Legislative Assistant',
+        ),
+    ];
+    final district = <Widget>[
+      if (legislator.districtPhone != null)
+        _buildInfoTile(
+          icon: Icons.phone_in_talk,
+          color: Colors.green,
+          title: legislator.districtPhone!,
+          subtitle: 'District Phone',
+          onTap: () => _launchUrl('tel:${legislator.districtPhone}'),
+        ),
+      if (legislator.districtAddress != null)
+        _buildInfoTile(
+          icon: Icons.location_on,
+          color: Colors.orange,
+          title: legislator.districtAddress!,
+          subtitle: 'District Office',
+        ),
+    ];
+
+    if (capitol.isEmpty && district.isEmpty) return const SizedBox.shrink();
+
+    return _buildSectionCard(
+      title: 'Contact',
+      children: [
+        if (capitol.isNotEmpty) ...[_buildSubheading('Capitol'), ...capitol],
+        if (district.isNotEmpty) ...[_buildSubheading('District'), ...district],
+      ],
+    );
+  }
+
+  static IconData _linkIcon(ProfileLink link) {
+    switch (link) {
+      case ProfileLink.website:
+        return Icons.language;
+      case ProfileLink.ballotpedia:
+        return Icons.menu_book;
+      case ProfileLink.twitter:
+        return Icons.alternate_email;
+      case ProfileLink.facebook:
+        return Icons.facebook;
+      case ProfileLink.instagram:
+        return Icons.camera_alt_outlined;
+      case ProfileLink.linkedin:
+        return Icons.work_outline;
+      case ProfileLink.bluesky:
+        return Icons.cloud_outlined;
+      case ProfileLink.tiktok:
+        return Icons.music_note;
+      case ProfileLink.youtube:
+        return Icons.smart_display_outlined;
+    }
+  }
+
+  Widget _buildLinkChip({required IconData icon, required String label, required String url}) {
+    return ActionChip(
+      avatar: Icon(icon, size: 16, color: Colors.white),
+      label: Text(label, style: const TextStyle(color: Colors.white)),
+      backgroundColor: Colors.white.withOpacity(0.12),
+      side: BorderSide(color: Colors.white.withOpacity(0.3)),
+      tooltip: url,
+      onPressed: () => _launchUrl(url),
+    );
+  }
+
+  Widget _buildLinksSection(Legislator legislator) {
+    final links = legislator.profileLinks;
+    final official = ProfileLink.website.url(legislator.legislatureUrl);
+    if (links.isEmpty && official == null) return const SizedBox.shrink();
+
+    return _buildSectionCard(
+      title: 'Links & Social',
+      children: [
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (official != null)
+              _buildLinkChip(
+                icon: Icons.account_balance,
+                label: 'Official ${legislator.chamberName} Page',
+                url: official,
+              ),
+            for (final entry in links.entries)
+              _buildLinkChip(
+                icon: _linkIcon(entry.key),
+                label: entry.key.label,
+                url: entry.value,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildServiceSection(Legislator legislator) {
+    final termDates = [
+      if (legislator.termStartDate != null) BillHelpers.formatDate(legislator.termStartDate),
+      if (legislator.termEndDate != null) BillHelpers.formatDate(legislator.termEndDate),
+    ];
+    final counties = legislator.counties;
+    final committees = legislator.committees;
+
+    final facts = <Widget>[
+      if (legislator.sessionTerm != null)
+        _buildInfoTile(
+          icon: Icons.account_balance_outlined,
+          color: _momentumBlue,
+          title: '${legislator.sessionTerm} General Assembly',
+          subtitle: legislator.isCurrent ? 'Current term' : 'Most recent term',
+        ),
+      if (termDates.isNotEmpty)
+        _buildInfoTile(
+          icon: Icons.event,
+          color: _momentumBlue,
+          title: termDates.join(' – '),
+          subtitle: termDates.length == 2 ? 'Term' : (legislator.termStartDate != null ? 'Term began' : 'Term ends'),
+        ),
+      if (legislator.firstElectedYear != null)
+        _buildInfoTile(
+          icon: Icons.how_to_vote,
+          color: _grassrootsGreen,
+          title: '${legislator.firstElectedYear}',
+          subtitle: 'First Elected',
+        ),
+      if (counties.isNotEmpty)
+        _buildInfoTile(
+          icon: Icons.map_outlined,
+          color: Colors.orange,
+          title: counties.join(', '),
+          subtitle: counties.length == 1 ? 'County' : 'Counties',
+        ),
+    ];
+
+    if (facts.isEmpty && committees.isEmpty && legislator.leadershipRole == null) {
+      return const SizedBox.shrink();
+    }
+
+    return _buildSectionCard(
+      title: 'Service',
+      children: [
+        if (legislator.leadershipRole != null)
+          _buildInfoTile(
+            icon: Icons.star,
+            color: Colors.amber,
+            title: legislator.leadershipRole!,
+            subtitle: 'Leadership',
+          ),
+        ...facts,
+        if (committees.isNotEmpty) ...[
+          _buildSubheading('Committees (${committees.length})'),
+          for (final committee in committees)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                committee.isLeadership ? Icons.star : Icons.groups_outlined,
+                color: committee.isLeadership ? Colors.amber : Colors.white,
+                size: 20,
+              ),
+              title: Text(committee.name, style: const TextStyle(color: Colors.white)),
+              subtitle: committee.role != null || committee.session != null
+                  ? Text(
+                      [
+                        if (committee.role != null) committee.role!,
+                        if (committee.session != null) committee.session!,
+                      ].join(' · '),
+                      style: TextStyle(color: Colors.white.withOpacity(0.85)),
+                    )
+                  : null,
+              trailing: committee.url != null
+                  ? Icon(Icons.open_in_new, size: 16, color: Colors.white.withOpacity(0.85))
+                  : null,
+              onTap: committee.url != null ? () => _launchUrl(committee.url!) : null,
+            ),
+        ],
+      ],
     );
   }
 
@@ -744,6 +984,7 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
     final hasBiography = legislator.biography != null && legislator.biography!.isNotEmpty;
 
     return Container(
+      width: double.infinity,
       margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -863,8 +1104,8 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Text(
-                  'Sponsored Bills',
+                Text(
+                  '$_billSession Sponsored Bills',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -874,62 +1115,33 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
               ],
             ),
             const SizedBox(height: 12),
-            // Stats chips row
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (legislator.billsSponsoredCount > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.star, size: 14, color: Colors.white),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${legislator.billsSponsoredCount} Primary',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
+            // Session selector (sessions this legislator sponsored bills in)
+            if (_sessionsOf(_sponsoredBills).length > 1)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final session in _sessionsOf(_sponsoredBills))
+                    ChoiceChip(
+                      label: Text(
+                        '$session (${_sponsoredBills.where((b) => b.bill.session == session).length})',
+                        style: TextStyle(
+                          color: session == _billSession ? _unityBlue : Colors.white,
+                          fontWeight: FontWeight.w600,
                         ),
-                      ],
+                      ),
+                      selected: session == _billSession,
+                      selectedColor: Colors.white,
+                      backgroundColor: Colors.white.withOpacity(0.15),
+                      side: BorderSide(color: Colors.white.withOpacity(0.4)),
+                      showCheckmark: false,
+                      onSelected: (_) => setState(() => _billSession = session),
                     ),
-                  ),
-                if (legislator.billsCosponsoredCount > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.group, size: 14, color: Colors.white.withOpacity(0.9)),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${legislator.billsCosponsoredCount} Co-Sponsor',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white.withOpacity(0.9),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
+                ],
+              ),
             const SizedBox(height: 16),
 
-            if (_sponsoredBills.isEmpty)
+            if (_sessionBills.isEmpty)
               Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
@@ -946,7 +1158,7 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        'No tracked bills sponsored',
+                        'No $_billSession bills sponsored',
                         style: TextStyle(
                           fontSize: 14,
                           color: Colors.white.withOpacity(0.9),
@@ -965,7 +1177,7 @@ class _LegislatorDetailScreenState extends State<LegislatorDetailScreen> {
                 ),
               )
             else
-              ..._sponsoredBills.map((billInfo) => Padding(
+              ..._sessionBills.map((billInfo) => Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: BillCard(
                       bill: billInfo.bill,

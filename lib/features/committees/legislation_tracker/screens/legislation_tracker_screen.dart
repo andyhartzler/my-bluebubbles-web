@@ -6,6 +6,8 @@ import 'bill_detail_screen.dart';
 import 'bill_search_screen.dart';
 import 'legislators_list_screen.dart';
 import 'legislation_stats_dashboard.dart';
+import '../providers/bill_search_provider.dart';
+import '../utils/legislation_constants.dart';
 
 // Brand colors matching the main dashboard
 const _unityBlue = Color(0xFF273351);
@@ -53,9 +55,7 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
     _tabController = TabController(length: 3, vsync: this);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final provider = context.read<LegislationProvider>();
-      provider.initialize();
-      provider.loadStats();
+      context.read<LegislationProvider>().initialize();
     });
   }
 
@@ -116,28 +116,35 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
         _buildGradientBackground(),
         Column(
           children: [
-            // Tab bar at top
+            // Tab bar at top, with the session switcher
             Container(
               color: _unityBlue,
-              child: TabBar(
-                controller: _tabController,
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white60,
-                indicatorColor: _momentumBlue,
-                indicatorWeight: 3,
-                tabs: const [
-                  Tab(
-                    text: 'Overview',
-                    icon: Icon(Icons.dashboard_outlined, size: 20),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TabBar(
+                      controller: _tabController,
+                      labelColor: Colors.white,
+                      unselectedLabelColor: Colors.white60,
+                      indicatorColor: _momentumBlue,
+                      indicatorWeight: 3,
+                      tabs: const [
+                        Tab(
+                          text: 'Overview',
+                          icon: Icon(Icons.dashboard_outlined, size: 20),
+                        ),
+                        Tab(
+                          text: 'All Bills',
+                          icon: Icon(Icons.list_alt_outlined, size: 20),
+                        ),
+                        Tab(
+                          text: 'Legislators',
+                          icon: Icon(Icons.people_outline, size: 20),
+                        ),
+                      ],
+                    ),
                   ),
-                  Tab(
-                    text: 'All Bills',
-                    icon: Icon(Icons.list_alt_outlined, size: 20),
-                  ),
-                  Tab(
-                    text: 'Legislators',
-                    icon: Icon(Icons.people_outline, size: 20),
-                  ),
+                  _buildSessionSwitcher(provider),
                 ],
               ),
             ),
@@ -148,13 +155,16 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
                 physics: const NeverScrollableScrollPhysics(),
                 children: [
                   LegislationStatsDashboard(
+                    key: ValueKey('stats-${provider.sessionFilter}'),
                     committeeId: widget.committeeId,
                     isExecutive: !widget.isMemberView,
+                    session: provider.sessionFilter,
                   ),
                   _buildAllBillsTab(provider),
                   LegislatorsListScreen(
                     committeeId: widget.committeeId,
                     isMemberView: widget.isMemberView,
+                    session: provider.sessionFilter,
                   ),
                 ],
               ),
@@ -162,6 +172,61 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildSessionSwitcher(LegislationProvider provider) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: PopupMenuButton<String>(
+        tooltip: 'Legislative session',
+        initialValue: provider.sessionFilter,
+        onSelected: (session) {
+          if (session == provider.sessionFilter) return;
+          _searchController.clear();
+          setState(() => _selectedPosition = null);
+          provider.setSessionFilter(session);
+        },
+        itemBuilder: (context) => [
+          for (final session in LegislationConstants.availableSessions)
+            PopupMenuItem(
+              value: session,
+              child: Text(
+                session == LegislationConstants.currentSession
+                    ? '$session Session (current)'
+                    : '$session Session',
+              ),
+            ),
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withOpacity(0.3)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.event_note, color: Colors.white, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                provider.sessionFilter,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              Icon(
+                Icons.arrow_drop_down,
+                color: Colors.white.withOpacity(0.85),
+                size: 18,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -320,6 +385,37 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
                       color: Colors.white,
                       size: 18,
                     ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Find and track new bills from the legislature
+          Material(
+            color: _momentumBlue,
+            borderRadius: BorderRadius.circular(12),
+            elevation: 4,
+            child: InkWell(
+              onTap: _navigateToSearch,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.travel_explore, color: Colors.white, size: 18),
+                    if (MediaQuery.of(context).size.width >= 600) ...const [
+                      SizedBox(width: 6),
+                      Text(
+                        'Find Bills',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1224,11 +1320,16 @@ class _LegislationTrackerScreenState extends State<LegislationTrackerScreen>
 
   void _navigateToSearch() {
     final provider = context.read<LegislationProvider>();
+    final searchProvider = context.read<BillSearchProvider>()
+      ..setSession(provider.sessionFilter);
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => ChangeNotifierProvider.value(
-          value: provider,
+        builder: (context) => MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: provider),
+            ChangeNotifierProvider.value(value: searchProvider),
+          ],
           child: BillSearchScreen(committeeId: widget.committeeId),
         ),
       ),

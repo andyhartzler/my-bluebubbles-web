@@ -24,7 +24,7 @@ class TrackedBill {
   // Open States Core Identifiers
   final String openstatesBillId; // ocd-bill/...
   final String jurisdiction; // 'mo'
-  final String session; // "2026"
+  final String session; // "2027"
   final String billIdentifier; // "HB 123", "SB 456"
 
   // Bill Metadata (from API)

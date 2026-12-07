@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:bluebubbles/config/crm_config.dart';
+import '../utils/legislation_constants.dart';
 
 /// Service for interacting with Open States API via Edge Functions
 class OpenStatesService {
@@ -17,7 +18,7 @@ class OpenStatesService {
   /// Search for bills in the Missouri legislature
   Future<BillSearchResult> searchBills({
     String? query,
-    String session = '2026',
+    String session = LegislationConstants.currentSession,
     String? chamber,
     String? classification,
     String? subject,

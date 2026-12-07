@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../services/openstates_service.dart';
 import '../services/legislation_service.dart';
+import '../utils/legislation_constants.dart';
 
 /// Provider for bill search functionality
 class BillSearchProvider extends ChangeNotifier {
@@ -15,7 +16,7 @@ class BillSearchProvider extends ChangeNotifier {
 
   // Current search params
   String _query = '';
-  String _session = '2026';
+  String _session = LegislationConstants.currentSession;
   String? _chamber;
   String? _classification;
   String? _subject;

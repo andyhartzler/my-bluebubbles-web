@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../utils/legislator_links.dart';
+
 /// Helper to safely coerce values to bool (handles Supabase returning int for bool)
 bool _coerceBool(dynamic value, {bool defaultValue = false}) {
   if (value == null) return defaultValue;
@@ -55,10 +57,17 @@ class Legislator {
   // Web & Social
   final String? websiteUrl;
   final String? legislatureUrl;
-  final String? legislatureMemberId;
+  final String? ballotpediaUrl;
   final String? twitter;
   final String? facebook;
   final String? instagram;
+  final String? linkedin;
+  final String? bluesky;
+  final String? tiktok;
+  final String? youtube;
+
+  // Committee assignments
+  final List<LegislatorCommittee> committees;
 
   // Biography
   final String? biography;
@@ -67,6 +76,7 @@ class Legislator {
   final int? firstElectedYear;
   final DateTime? termStartDate;
   final DateTime? termEndDate;
+  final String? sessionTerm; // '104th', '103rd'
   final bool isCurrent;
 
   // Bill Counts
@@ -107,14 +117,20 @@ class Legislator {
     this.districtPhone,
     this.websiteUrl,
     this.legislatureUrl,
-    this.legislatureMemberId,
+    this.ballotpediaUrl,
     this.twitter,
     this.facebook,
     this.instagram,
+    this.linkedin,
+    this.bluesky,
+    this.tiktok,
+    this.youtube,
+    this.committees = const [],
     this.biography,
     this.firstElectedYear,
     this.termStartDate,
     this.termEndDate,
+    this.sessionTerm,
     this.isCurrent = true,
     this.billsSponsoredCount = 0,
     this.billsCosponsoredCount = 0,
@@ -137,7 +153,7 @@ class Legislator {
       nickname: json['nickname'] as String?,
       chamber: json['chamber'] as String,
       district: json['district'] as String,
-      party: json['party'] as String?,
+      party: normalizeParty(json['party'] as String?),
       title: json['title'] as String?,
       divisionId: json['division_id'] as String?,
       leadershipRole: json['leadership_role'] as String?,
@@ -151,10 +167,15 @@ class Legislator {
       districtPhone: json['district_phone'] as String?,
       websiteUrl: json['website_url'] as String?,
       legislatureUrl: json['legislature_url'] as String?,
-      legislatureMemberId: json['legislature_member_id'] as String?,
+      ballotpediaUrl: json['ballotpedia_url'] as String?,
       twitter: json['twitter'] as String?,
       facebook: json['facebook'] as String?,
       instagram: json['instagram'] as String?,
+      linkedin: json['linkedin'] as String?,
+      bluesky: json['bluesky'] as String?,
+      tiktok: json['tiktok'] as String?,
+      youtube: json['youtube'] as String?,
+      committees: LegislatorCommittee.listFromJson(json['committees']),
       biography: json['biography'] as String?,
       firstElectedYear: json['first_elected_year'] as int?,
       termStartDate: json['term_start_date'] != null
@@ -163,6 +184,7 @@ class Legislator {
       termEndDate: json['term_end_date'] != null
           ? DateTime.parse(json['term_end_date'] as String)
           : null,
+      sessionTerm: json['session_term'] as String?,
       isCurrent: _coerceBool(json['is_current'], defaultValue: true),
       billsSponsoredCount: json['bills_sponsored_count'] as int? ?? 0,
       billsCosponsoredCount: json['bills_cosponsored_count'] as int? ?? 0,
@@ -202,14 +224,20 @@ class Legislator {
       'district_phone': districtPhone,
       'website_url': websiteUrl,
       'legislature_url': legislatureUrl,
-      'legislature_member_id': legislatureMemberId,
+      'ballotpedia_url': ballotpediaUrl,
       'twitter': twitter,
       'facebook': facebook,
       'instagram': instagram,
+      'linkedin': linkedin,
+      'bluesky': bluesky,
+      'tiktok': tiktok,
+      'youtube': youtube,
+      'committees': committees.map((c) => c.toJson()).toList(),
       'biography': biography,
       'first_elected_year': firstElectedYear,
       'term_start_date': termStartDate?.toIso8601String(),
       'term_end_date': termEndDate?.toIso8601String(),
+      'session_term': sessionTerm,
       'is_current': isCurrent,
       'bills_sponsored_count': billsSponsoredCount,
       'bills_cosponsored_count': billsCosponsoredCount,
@@ -233,6 +261,8 @@ class Legislator {
         return 'R';
       case 'Democratic':
         return 'D';
+      case 'Independent':
+        return 'I';
       default:
         return '?';
     }
@@ -244,6 +274,8 @@ class Legislator {
         return const Color(0xFFEF4444);
       case 'Democratic':
         return const Color(0xFF3B82F6);
+      case 'Independent':
+        return const Color(0xFF8B5CF6);
       default:
         return const Color(0xFF6B7280);
     }
@@ -251,21 +283,64 @@ class Legislator {
 
   String get districtLabel => '$chamberName District $district';
 
-  // Extras getters
-  String? get room => extras?['room'] as String?;
-  String? get gender => extras?['gender'] as String?;
-  String? get homeTown => extras?['homeTown'] as String?;
+  // Extras getters (scrapers have written both 'hometown' and 'homeTown')
+  String? get room => _extraText('room');
+  String? get gender => _extraText('gender');
+  String? get hometown => _extraText('hometown') ?? _extraText('homeTown');
+  String? get legislativeAssistant => _extraText('legislative_assistant');
 
-  /// Get the public URL for the legislator's photo from Supabase storage
-  String? getPhotoPublicUrl() {
-    if (photoStoragePath == null) return null;
-    try {
-      return Supabase.instance.client.storage
-          .from('legislator-photos')
-          .getPublicUrl(photoStoragePath!);
-    } catch (e) {
-      return null;
+  List<String> get counties {
+    final value = extras?['counties'];
+    if (value is List) {
+      return value.map((c) => c.toString()).where((c) => c.isNotEmpty).toList();
     }
+    final text = _extraText('counties_text') ?? (value is String ? value : null);
+    if (text == null) return const [];
+    return text.split(',').map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
+  }
+
+  String? _extraText(String key) {
+    final value = extras?[key];
+    if (value == null) return null;
+    final text = value.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
+  /// Launchable URL for each profile link this legislator has, in display
+  /// order. Handles and URLs are both accepted (see [ProfileLink.url]).
+  Map<ProfileLink, String> get profileLinks {
+    final raw = <ProfileLink, String?>{
+      ProfileLink.website: websiteUrl,
+      ProfileLink.ballotpedia: ballotpediaUrl,
+      ProfileLink.twitter: twitter,
+      ProfileLink.facebook: facebook,
+      ProfileLink.instagram: instagram,
+      ProfileLink.linkedin: linkedin,
+      ProfileLink.bluesky: bluesky,
+      ProfileLink.tiktok: tiktok,
+      ProfileLink.youtube: youtube,
+    };
+    return {
+      for (final entry in raw.entries)
+        if (entry.key.url(entry.value) case final url?) entry.key: url,
+    };
+  }
+
+  /// Public URL for the legislator's photo: the `legislator-photos` storage
+  /// object when [photoStoragePath] is set, otherwise [photoUrl].
+  String? getPhotoPublicUrl() {
+    final path = photoStoragePath?.trim();
+    if (path != null && path.isNotEmpty) {
+      try {
+        return Supabase.instance.client.storage
+            .from('legislator-photos')
+            .getPublicUrl(path);
+      } catch (_) {
+        // Supabase not initialized; photo_url carries the same public URL.
+      }
+    }
+    final url = photoUrl?.trim();
+    return url == null || url.isEmpty ? null : url;
   }
 
   /// Get initials for avatar fallback
@@ -279,90 +354,64 @@ class Legislator {
     }
     return name.isNotEmpty ? name[0].toUpperCase() : '?';
   }
+}
 
-  Legislator copyWith({
-    String? id,
-    DateTime? createdAt,
-    DateTime? updatedAt,
-    String? openstatesPersonId,
-    String? name,
-    String? firstName,
-    String? lastName,
-    String? suffix,
-    String? nickname,
-    String? chamber,
-    String? district,
-    String? party,
-    String? title,
-    String? divisionId,
-    String? leadershipRole,
-    String? photoUrl,
-    String? photoStoragePath,
-    String? capitolAddress,
-    String? capitolPhone,
-    String? capitolEmail,
-    String? officeHours,
-    String? districtAddress,
-    String? districtPhone,
-    String? websiteUrl,
-    String? legislatureUrl,
-    String? legislatureMemberId,
-    String? twitter,
-    String? facebook,
-    String? instagram,
-    String? biography,
-    int? firstElectedYear,
-    DateTime? termStartDate,
-    DateTime? termEndDate,
-    bool? isCurrent,
-    int? billsSponsoredCount,
-    int? billsCosponsoredCount,
-    DateTime? lastScrapedAt,
-    String? scrapeError,
-    Map<String, dynamic>? extras,
-    String? linkedMemberId,
-  }) {
-    return Legislator(
-      id: id ?? this.id,
-      createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? this.updatedAt,
-      openstatesPersonId: openstatesPersonId ?? this.openstatesPersonId,
-      name: name ?? this.name,
-      firstName: firstName ?? this.firstName,
-      lastName: lastName ?? this.lastName,
-      suffix: suffix ?? this.suffix,
-      nickname: nickname ?? this.nickname,
-      chamber: chamber ?? this.chamber,
-      district: district ?? this.district,
-      party: party ?? this.party,
-      title: title ?? this.title,
-      divisionId: divisionId ?? this.divisionId,
-      leadershipRole: leadershipRole ?? this.leadershipRole,
-      photoUrl: photoUrl ?? this.photoUrl,
-      photoStoragePath: photoStoragePath ?? this.photoStoragePath,
-      capitolAddress: capitolAddress ?? this.capitolAddress,
-      capitolPhone: capitolPhone ?? this.capitolPhone,
-      capitolEmail: capitolEmail ?? this.capitolEmail,
-      officeHours: officeHours ?? this.officeHours,
-      districtAddress: districtAddress ?? this.districtAddress,
-      districtPhone: districtPhone ?? this.districtPhone,
-      websiteUrl: websiteUrl ?? this.websiteUrl,
-      legislatureUrl: legislatureUrl ?? this.legislatureUrl,
-      legislatureMemberId: legislatureMemberId ?? this.legislatureMemberId,
-      twitter: twitter ?? this.twitter,
-      facebook: facebook ?? this.facebook,
-      instagram: instagram ?? this.instagram,
-      biography: biography ?? this.biography,
-      firstElectedYear: firstElectedYear ?? this.firstElectedYear,
-      termStartDate: termStartDate ?? this.termStartDate,
-      termEndDate: termEndDate ?? this.termEndDate,
-      isCurrent: isCurrent ?? this.isCurrent,
-      billsSponsoredCount: billsSponsoredCount ?? this.billsSponsoredCount,
-      billsCosponsoredCount: billsCosponsoredCount ?? this.billsCosponsoredCount,
-      lastScrapedAt: lastScrapedAt ?? this.lastScrapedAt,
-      scrapeError: scrapeError ?? this.scrapeError,
-      extras: extras ?? this.extras,
-      linkedMemberId: linkedMemberId ?? this.linkedMemberId,
-    );
+/// One committee assignment from the `committees` jsonb array.
+class LegislatorCommittee {
+  final String name;
+  final String? role;
+  final String? chamber;
+  final String? url;
+  final String? session;
+
+  const LegislatorCommittee({
+    required this.name,
+    this.role,
+    this.chamber,
+    this.url,
+    this.session,
+  });
+
+  /// Parses the jsonb array, skipping entries without a name. Plain strings
+  /// are accepted as name-only entries.
+  static List<LegislatorCommittee> listFromJson(dynamic value) {
+    if (value is! List) return const [];
+    final result = <LegislatorCommittee>[];
+    for (final item in value) {
+      if (item is String && item.trim().isNotEmpty) {
+        result.add(LegislatorCommittee(name: item.trim()));
+      } else if (item is Map) {
+        final name = item['name']?.toString().trim();
+        if (name == null || name.isEmpty) continue;
+        String? text(String key) {
+          final v = item[key]?.toString().trim();
+          return v == null || v.isEmpty ? null : v;
+        }
+
+        result.add(LegislatorCommittee(
+          name: name,
+          role: text('role'),
+          chamber: text('chamber'),
+          url: text('url'),
+          session: text('session'),
+        ));
+      }
+    }
+    return result;
   }
+
+  /// Leadership roles ('Chair', 'Vice-Chair', 'Ranking Minority Member')
+  /// rather than plain membership.
+  bool get isLeadership {
+    final r = role?.toLowerCase();
+    return r != null && r != 'member';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (role != null) 'role': role,
+        if (chamber != null) 'chamber': chamber,
+        if (url != null) 'url': url,
+        if (session != null) 'session': session,
+      };
 }

@@ -66,10 +66,14 @@ class LegislationStatsDashboard extends StatefulWidget {
   final String committeeId;
   final bool isExecutive;
 
+  /// Legislative session the dashboard is scoped to.
+  final String session;
+
   const LegislationStatsDashboard({
     super.key,
     required this.committeeId,
     required this.isExecutive,
+    required this.session,
   });
 
   @override
@@ -479,7 +483,7 @@ class _LegislationStatsDashboardState extends State<LegislationStatsDashboard>
     });
 
     try {
-      var stats = await _service.getCachedStatistics();
+      var stats = await _service.getSessionStatistics(widget.session);
 
       // Enrich leaderboard entries with photo URLs
       final enrichedDemSponsors = await _service.enrichLeaderboardWithPhotos(
@@ -529,34 +533,42 @@ class _LegislationStatsDashboardState extends State<LegislationStatsDashboard>
       final results = await Future.wait([
         _service.getBillsByAiPositionRecommendation(
           position: 'support',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPositionRecommendation(
           position: 'oppose',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPositionRecommendation(
           position: 'watching',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPositionRecommendation(
           position: 'neutral',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPriorityRecommendation(
           priority: 'critical',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPriorityRecommendation(
           priority: 'high',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPriorityRecommendation(
           priority: 'medium',
+          session: widget.session,
           limit: 10000,
         ),
         _service.getBillsByAiPriorityRecommendation(
           priority: 'low',
+          session: widget.session,
           limit: 10000,
         ),
       ]);
@@ -580,7 +592,10 @@ class _LegislationStatsDashboardState extends State<LegislationStatsDashboard>
   /// Load bipartisan bills (for leaderboard display)
   Future<void> _loadBipartisanBills() async {
     try {
-      final bills = await _service.getBipartisanBills(limit: 10000);
+      final bills = await _service.getBipartisanBills(
+        session: widget.session,
+        limit: 10000,
+      );
       if (!mounted) return;
       setState(() {
         _bipartisanBills = bills;
@@ -620,6 +635,7 @@ class _LegislationStatsDashboardState extends State<LegislationStatsDashboard>
           child: LegislatorDetailScreen(
             legislatorId: legislatorId,
             committeeId: widget.committeeId,
+            session: widget.session,
           ),
         ),
       ),

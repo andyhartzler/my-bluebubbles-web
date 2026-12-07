@@ -190,8 +190,8 @@ class _BillSearchScreenState extends State<BillSearchScreen> {
                   context,
                   label: 'Session',
                   value: provider.session,
-                  items: ['2026', '2025', '2024', '2023'],
-                  onSelected: (value) => provider.setSession(value ?? '2026'),
+                  items: LegislationConstants.availableSessions,
+                  onSelected: (value) => provider.setSession(value ?? LegislationConstants.currentSession),
                 ),
                 const SizedBox(width: 8),
                 // Chamber filter

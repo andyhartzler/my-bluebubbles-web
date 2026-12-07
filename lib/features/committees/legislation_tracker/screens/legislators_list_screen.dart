@@ -15,9 +15,13 @@ class LegislatorsListScreen extends StatefulWidget {
   final String committeeId;
   final bool isMemberView;
 
+  /// Session whose sponsored bills a profile opens on.
+  final String session;
+
   const LegislatorsListScreen({
     super.key,
     required this.committeeId,
+    required this.session,
     this.isMemberView = false,
   });
 
@@ -30,6 +34,7 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   String _selectedChamber = 'senate'; // 'senate' or 'house'
+  bool _showCurrent = true; // current roster vs former legislators
   String _searchQuery = '';
   bool _isLoading = false;
   String? _error;
@@ -84,10 +89,12 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
         _service.getLegislatorsFiltered(
           chamber: 'upper',
           searchQuery: _searchQuery.isNotEmpty ? _searchQuery : null,
+          isCurrent: _showCurrent,
         ),
         _service.getLegislatorsFiltered(
           chamber: 'lower',
           searchQuery: _searchQuery.isNotEmpty ? _searchQuery : null,
+          isCurrent: _showCurrent,
         ),
         _service.getQuickStats(), // Use cached stats from legislation_statistics table
       ]);
@@ -183,8 +190,14 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
 
             // Chamber selection styled like All Bills position filter
             Container(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               child: _buildChamberSelector(),
+            ),
+
+            // Current roster vs former legislators
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: _buildRosterToggle(),
             ),
 
             // Legislator list for selected chamber
@@ -341,6 +354,52 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
     );
   }
 
+  Widget _buildRosterToggle() {
+    return Container(
+      decoration: BoxDecoration(
+        color: _unityBlue,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      padding: const EdgeInsets.all(4),
+      child: Row(
+        children: [
+          _buildRosterButton('Current', true),
+          _buildRosterButton('Former', false),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRosterButton(String label, bool current) {
+    final isSelected = _showCurrent == current;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          if (isSelected) return;
+          setState(() => _showCurrent = current);
+          _loadLegislators();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: isSelected ? _momentumBlue : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: isSelected ? Colors.white : Colors.white.withOpacity(0.85),
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCountBadge(int count) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -403,7 +462,9 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              hasSearch ? 'No legislators match your search' : 'No $chamber legislators found',
+              hasSearch
+                  ? 'No legislators match your search'
+                  : 'No ${_showCurrent ? 'current' : 'former'} $chamber legislators found',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -495,6 +556,7 @@ class _LegislatorsListScreenState extends State<LegislatorsListScreen> {
           child: LegislatorDetailScreen(
             legislatorId: legislator.id,
             committeeId: widget.committeeId,
+            session: widget.session,
           ),
         ),
       ),

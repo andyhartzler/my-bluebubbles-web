@@ -9,6 +9,7 @@ import '../models/legislation_category.dart';
 import '../services/legislation_service.dart';
 import '../services/openstates_service.dart';
 import '../services/ai_analysis_service.dart';
+import '../utils/legislation_constants.dart';
 
 /// Main provider for legislation tracker state management
 class LegislationProvider extends ChangeNotifier {
@@ -38,7 +39,7 @@ class LegislationProvider extends ChangeNotifier {
   int _analyzedBillCount = 0;
 
   // Filters
-  String _sessionFilter = '2026';
+  String _sessionFilter = LegislationConstants.currentSession;
   String? _positionFilter;
   String? _priorityFilter;
   String? _categoryFilter;
@@ -212,28 +213,12 @@ class LegislationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Load statistics - uses fast cached table by default
+  // Load statistics for the selected session
   Future<void> loadStats() async {
     try {
-      // Use cached statistics from legislation_statistics table (fast)
-      _stats = await _service.getCachedStatistics();
+      _stats = await _service.getSessionStatistics(_sessionFilter);
     } catch (e) {
-      debugPrint('Error loading cached stats: $e');
-      // Fall back to RPC method
-      try {
-        _stats = await _service.getStatistics(session: _sessionFilter);
-      } catch (_) {
-        _stats = LegislationStats.empty();
-      }
-    }
-    notifyListeners();
-  }
-
-  // Load statistics using legacy RPC method (for session-specific stats)
-  Future<void> loadStatsForSession({String? session}) async {
-    try {
-      _stats = await _service.getStatistics(session: session ?? _sessionFilter);
-    } catch (e) {
+      debugPrint('Error loading stats for session $_sessionFilter: $e');
       _stats = LegislationStats.empty();
     }
     notifyListeners();
@@ -242,8 +227,11 @@ class LegislationProvider extends ChangeNotifier {
   // Set filters
   void setSessionFilter(String session) {
     _sessionFilter = session;
+    _positionFilter = null;
+    _searchQuery = '';
     loadTrackedBills();
     loadStats();
+    loadAiAnalysisCounts();
   }
 
   void setPositionFilter(String? position) {

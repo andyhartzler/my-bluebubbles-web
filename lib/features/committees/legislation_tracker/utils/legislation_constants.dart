@@ -5,10 +5,11 @@ class LegislationConstants {
   LegislationConstants._();
 
   /// Current legislative session
-  static const String currentSession = '2026';
+  static const String currentSession = '2027';
 
-  /// Available legislative sessions
+  /// Available legislative sessions, newest first
   static const List<String> availableSessions = [
+    '2027',
     '2026',
     '2025',
     '2024',

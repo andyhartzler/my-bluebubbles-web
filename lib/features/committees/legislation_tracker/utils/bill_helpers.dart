@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../models/tracked_bill.dart';
 import '../models/bill_action.dart';
 import 'legislation_constants.dart';
+import 'legislator_links.dart';
 
 /// Helper functions for bill-related operations
 class BillHelpers {
@@ -58,23 +59,14 @@ class BillHelpers {
 
   /// Get party abbreviation
   static String getPartyAbbreviation(String? party) {
-    if (party == null) return '?';
-    switch (party.toLowerCase()) {
-      case 'democratic':
-        return 'D';
-      case 'republican':
-        return 'R';
-      case 'independent':
-        return 'I';
-      default:
-        return party.isNotEmpty ? party[0].toUpperCase() : '?';
-    }
+    final normalized = normalizeParty(party);
+    if (normalized == null) return '?';
+    return normalized[0].toUpperCase();
   }
 
   /// Get party color
   static Color getPartyColor(String? party) {
-    if (party == null) return LegislationConstants.partyColors['Other']!;
-    return LegislationConstants.partyColors[party] ??
+    return LegislationConstants.partyColors[normalizeParty(party)] ??
         LegislationConstants.partyColors['Other']!;
   }
 
@@ -163,6 +155,38 @@ class BillHelpers {
   }) {
     final cleanIdentifier = billIdentifier.replaceAll(' ', '-');
     return '${LegislationConstants.openstatesBaseUrl}/$jurisdiction/bills/$session/$cleanIdentifier/';
+  }
+
+  /// Official Missouri Legislature page for a bill.
+  ///
+  /// Prefers the house.mo.gov / senate.mo.gov URL in the bill's OpenStates
+  /// `sources`. Otherwise builds one from the chamber of origin (falling back
+  /// to the identifier prefix) and the session: House bills deep-link to
+  /// BillContent; the Senate site only deep-links by an internal bill id, so
+  /// Senate bills open that session's Senate bill list.
+  static String legislatureUrl({
+    required String billIdentifier,
+    required String session,
+    String? chamber,
+    List<Map<String, dynamic>>? sources,
+  }) {
+    for (final source in sources ?? const <Map<String, dynamic>>[]) {
+      final url = source['url'];
+      if (url is! String) continue;
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (host.endsWith('house.mo.gov') || host.endsWith('senate.mo.gov')) {
+        return url;
+      }
+    }
+
+    final year = session.length >= 4 ? session.substring(0, 4) : session;
+    final code = session.length > 4 ? session.substring(4) : 'R';
+    final origin = chamber ?? parseChamberfromIdentifier(billIdentifier);
+    if (origin == 'lower') {
+      final bill = billIdentifier.replaceAll(' ', '').toUpperCase();
+      return 'https://www.house.mo.gov/BillContent.aspx?bill=$bill&year=$year&code=$code&style=new';
+    }
+    return 'https://www.senate.mo.gov/BillTracking/Bills/BillList?year=$year&session=$code';
   }
 
   /// Parse bill identifier to get chamber

@@ -1088,6 +1088,7 @@ class _BillDetailScreenState extends State<BillDetailScreen>
           child: LegislatorDetailScreen(
             legislatorId: legislator.id,
             committeeId: widget.committeeId,
+            session: provider.selectedBill?.session ?? provider.sessionFilter,
           ),
         ),
       ),
@@ -1279,10 +1280,12 @@ class _BillDetailScreenState extends State<BillDetailScreen>
         }
         break;
       case 'legislature':
-        // Construct MO legislature URL from bill identifier
-        final id = bill.billIdentifier.replaceAll(' ', '+');
-        final url = 'https://www.senate.mo.gov/BillSearchResults?txtBillNumber=$id&SessionType=R&Session=2026';
-        launchUrl(Uri.parse(url));
+        launchUrl(Uri.parse(BillHelpers.legislatureUrl(
+          billIdentifier: bill.billIdentifier,
+          session: bill.session,
+          chamber: bill.fromOrganizationClassification ?? bill.chamber,
+          sources: bill.sources,
+        )));
         break;
       case 'archive':
         if (bill.isArchived) {
