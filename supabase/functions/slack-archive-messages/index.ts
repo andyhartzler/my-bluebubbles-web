@@ -4,10 +4,11 @@
 // Beats the 90-day free plan limit!
 // ============================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { handleCors } from "../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret"
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, sentry-trace, baggage"
 };
 // Fetch message history from a channel
 async function fetchChannelHistory(channelId, slackToken, oldest, latest) {
@@ -186,7 +187,7 @@ async function requireAuthenticatedUser(req, supabaseUrl, supabaseAnonKey, supab
   const { data: memberRow } = await adminClient
     .from("members")
     .select("executive_committee")
-    .eq("id", userData.user.id)
+    .eq("user_id", userData.user.id)
     .maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
@@ -200,11 +201,8 @@ async function requireAuthenticatedUser(req, supabaseUrl, supabaseAnonKey, supab
 }
 serve(async (req)=>{
   // Handle CORS preflight
-  if (req.method === "OPTIONS") {
-    return new Response(null, {
-      headers: corsHeaders
-    });
-  }
+  const preflight = handleCors(req);
+  if (preflight) return preflight;
   try {
     // Get environment variables
     const slackToken = Deno.env.get("SLACK_BOT_TOKEN");

@@ -6,6 +6,7 @@
 
 import { serve as stdServe } from "https://deno.land/std@0.168.0/http/server.ts";
 import { withSentry } from "../_shared/sentry.ts";
+import { handleCors } from "../_shared/cors.ts";
 // Sentry-wrapped serve: errors + 5xx responses report to supabase-edge project.
 const serve = (h: (req: Request) => Promise<Response> | Response) => stdServe(withSentry("plaid", h));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
@@ -28,7 +29,7 @@ const SUPABASE_SERVICE_ROLE_KEY =
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://moyd.app",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-cron-secret",
+    "authorization, x-client-info, apikey, content-type, x-cron-secret, sentry-trace, baggage",
 };
 
 // ── Auth helper: validate user JWT + require executive_committee membership ──
@@ -67,7 +68,7 @@ async function requireStaffUser(req: Request): Promise<
   const { data: memberRow } = await adminClient
     .from("members")
     .select("executive_committee, email")
-    .eq("id", user.id)
+    .eq("user_id", user.id)
     .maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
@@ -143,9 +144,8 @@ async function alertTelegram(text: string): Promise<void> {
 }
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
+  const preflight = handleCors(req, { origin: "https://moyd.app" });
+  if (preflight) return preflight;
 
   try {
     // Body is read BEFORE the gate because the cron path below is scoped to a
@@ -292,17 +292,37 @@ serve(async (req) => {
 
       // ── Sync Transactions ──
       case "sync_transactions": {
-        // Get all active Plaid connections
-        // needs_reauth is included deliberately. The flag is set below when the
-        // bank asks for a fresh login, and the only thing that should clear it
-        // is a sync that actually works, so a repaired link heals itself on the
-        // next run rather than needing someone to remember to flip a column.
+        // On scheduled cron runs, skip connections already flagged needs_reauth
+        // so a broken/unauthorized bank link does not fail every morning forever
+        // (re-linking via exchange_token resets status to "active"). Manual staff
+        // syncs from the CRM UI still include needs_reauth so an exec clicking
+        // Sync sees the live error or clears the flag if Plaid recovered.
+        const statuses = isCron ? ["active"] : ["active", "needs_reauth"];
         const { data: connections } = await supabase
           .from("plaid_connections")
           .select("*")
-          .in("status", ["active", "needs_reauth"]);
+          .in("status", statuses);
 
         if (!connections?.length) {
+          if (isCron) {
+            const { count: needsReauthCount } = await supabase
+              .from("plaid_connections")
+              .select("id", { count: "exact", head: true })
+              .eq("status", "needs_reauth");
+            return new Response(
+              JSON.stringify({
+                success: true,
+                skipped_needs_reauth: needsReauthCount ?? 0,
+                added: 0,
+                modified: 0,
+                removed: 0,
+                failures: [],
+              }),
+              {
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
           return new Response(
             JSON.stringify({ error: "No active Plaid connections" }),
             {

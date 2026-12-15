@@ -1,8 +1,9 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { handleCors } from "../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type"
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, sentry-trace, baggage"
 };
 // Wave 2 access-audit 2026-04-24: gate on authenticated user (executive_committee).
 async function requireStaffUser(req, supabaseUrl, supabaseAnonKey, supabaseServiceKey) {
@@ -32,7 +33,7 @@ async function requireStaffUser(req, supabaseUrl, supabaseAnonKey, supabaseServi
   const { data: memberRow } = await adminClient
     .from("members")
     .select("executive_committee")
-    .eq("id", userData.user.id)
+    .eq("user_id", userData.user.id)
     .maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
@@ -45,11 +46,8 @@ async function requireStaffUser(req, supabaseUrl, supabaseAnonKey, supabaseServi
   return { userId: userData.user.id };
 }
 serve(async (req)=>{
-  if (req.method === "OPTIONS") {
-    return new Response(null, {
-      headers: corsHeaders
-    });
-  }
+  const preflight = handleCors(req);
+  if (preflight) return preflight;
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");

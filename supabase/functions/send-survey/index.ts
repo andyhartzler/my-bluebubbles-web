@@ -1,5 +1,6 @@
 import { serve as stdServe } from "https://deno.land/std@0.168.0/http/server.ts";
 import { withSentry } from "../_shared/sentry.ts";
+import { handleCors } from "../_shared/cors.ts";
 // Sentry-wrapped serve: errors + 5xx responses report to supabase-edge project.
 const serve = (h: (req: Request) => Promise<Response> | Response) => stdServe(withSentry("send-survey", h));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -7,7 +8,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://moyd.app",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+    "authorization, x-client-info, apikey, content-type, sentry-trace, baggage",
 };
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -45,7 +46,7 @@ async function requireStaffUser(req: Request): Promise<
   const { data: memberRow } = await adminClient
     .from("members")
     .select("executive_committee")
-    .eq("id", userData.user.id)
+    .eq("user_id", userData.user.id)
     .maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
@@ -65,9 +66,8 @@ async function requireStaffUser(req: Request): Promise<
 //   - No edge function timeout issues
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders });
-  }
+  const preflight = handleCors(req, { origin: "https://moyd.app" });
+  if (preflight) return preflight;
 
   const gate = await requireStaffUser(req);
   if ("error" in gate) return gate.error;

@@ -240,12 +240,21 @@ async function sendBBMessage(phone: string, message: string, service: string = "
 // reply ingest). There is no user session — no Supabase auth token is sent
 // with the webhook callback. This path MUST NOT require a user JWT.
 //
-// Auth model (Wave 2 access-audit 2026-04-24): optional shared-secret header
-// via SURVEY_WEBHOOK_SECRET env var. If the secret is configured we require
-// the `x-webhook-secret` header to match; if unset we accept anonymously to
-// keep compatibility with existing BlueBubbles deployments. Every reply is
+// Auth model (Wave 2 access-audit 2026-04-24): shared-secret gate via
+// SURVEY_WEBHOOK_SECRET env var. Accepts either the `x-webhook-secret` header
+// or a `?secret=` query parameter (BlueBubbles Server's webhook config stores
+// only a URL + events and cannot send custom HTTP headers). Every reply is
 // audit-logged with actor_role='service_role' so the Activity dashboard can
 // show SMS-reply ingestion activity.
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -256,8 +265,11 @@ serve(async (req) => {
     // Optional shared-secret verification (keeps backward compat if unset).
     const webhookSecret = Deno.env.get("SURVEY_WEBHOOK_SECRET") ?? "";
     if (webhookSecret) {
-      const provided = req.headers.get("x-webhook-secret") ?? "";
-      if (provided !== webhookSecret) {
+      const provided =
+        req.headers.get("x-webhook-secret") ??
+        new URL(req.url).searchParams.get("secret") ??
+        "";
+      if (!timingSafeEqual(provided, webhookSecret)) {
         return new Response(JSON.stringify({ error: "Invalid webhook secret" }), {
           status: 401,
           headers: { ...corsHeaders, "Content-Type": "application/json" },

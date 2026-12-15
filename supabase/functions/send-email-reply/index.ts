@@ -67,7 +67,7 @@ async function requireStaffUser(req) {
       })
     };
   }
-  const { data: memberRow } = await supabase.from("members").select("executive_committee").eq("id", userData.user.id).maybeSingle();
+  const { data: memberRow } = await supabase.from("members").select("executive_committee").eq("user_id", userData.user.id).maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
       error: new Response(JSON.stringify({

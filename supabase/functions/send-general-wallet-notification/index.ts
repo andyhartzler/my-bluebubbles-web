@@ -6,6 +6,7 @@
 // role=service_role would have been accepted. jwtVerify enforces signature.
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.43.0';
+import { corsHeaders, handleCors } from '../_shared/cors.ts';
 
 // Constant-time compare so the service-role gate does not leak the key via
 // response timing.
@@ -18,15 +19,8 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 serve(async (req)=>{
   // CORS headers
-  if (req.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'POST',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type'
-      }
-    });
-  }
+  const preflight = handleCors(req);
+  if (preflight) return preflight;
   try {
     // Initialize Supabase client with SERVICE_ROLE_KEY for database operations
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -47,7 +41,7 @@ serve(async (req)=>{
     if (!token) {
       return new Response(JSON.stringify({ error: 'Missing Authorization header' }), {
         status: 401,
-        headers: { 'Content-Type': 'application/json' }
+        headers: { ...corsHeaders(req), 'Content-Type': 'application/json' }
       });
     }
     try {
@@ -63,18 +57,18 @@ serve(async (req)=>{
         if (authError || !user) {
           return new Response(JSON.stringify({ error: 'Unauthorized' }), {
             status: 401,
-            headers: { 'Content-Type': 'application/json' }
+            headers: { ...corsHeaders(req), 'Content-Type': 'application/json' }
           });
         }
         const { data: member } = await supabase
           .from('members')
           .select('executive_committee')
-          .eq('id', user.id)
+          .eq('user_id', user.id)
           .maybeSingle();
         if (!member?.executive_committee) {
           return new Response(JSON.stringify({ error: 'Forbidden — executive_committee required' }), {
             status: 403,
-            headers: { 'Content-Type': 'application/json' }
+            headers: { ...corsHeaders(req), 'Content-Type': 'application/json' }
           });
         }
         actorId = user.id;
@@ -84,7 +78,7 @@ serve(async (req)=>{
       console.error('Post-verify auth flow failed:', error);
       return new Response(JSON.stringify({ error: 'Invalid token' }), {
         status: 401,
-        headers: { 'Content-Type': 'application/json' }
+        headers: { ...corsHeaders(req), 'Content-Type': 'application/json' }
       });
     }
     const { notificationTitle, notificationMessage, targetMembers = 'all' } = await req.json();

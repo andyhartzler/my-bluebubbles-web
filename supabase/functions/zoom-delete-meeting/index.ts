@@ -2,10 +2,11 @@
 // Deletes/cancels a Zoom meeting
 // Wave 4 access-audit 2026-04-24: user-JWT + is_staff() gate + audit_log.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { handleCors } from "../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, sentry-trace, baggage",
   "Access-Control-Allow-Methods": "POST, OPTIONS"
 };
 
@@ -72,12 +73,8 @@ async function getZoomAccessToken() {
 }
 serve(async (req)=>{
   // Handle CORS preflight
-  if (req.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: corsHeaders
-    });
-  }
+  const preflight = handleCors(req);
+  if (preflight) return preflight;
   if (req.method !== "POST") {
     return new Response(JSON.stringify({
       error: "Method not allowed"

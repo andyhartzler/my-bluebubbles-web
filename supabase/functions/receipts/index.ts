@@ -13,6 +13,7 @@
 
 import { serve as stdServe } from "https://deno.land/std@0.168.0/http/server.ts";
 import { withSentry } from "../_shared/sentry.ts";
+import { handleCors } from "../_shared/cors.ts";
 // Sentry-wrapped serve: errors + 5xx responses report to supabase-edge project.
 const serve = (h: (req: Request) => Promise<Response> | Response) => stdServe(withSentry("receipts", h));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
@@ -40,7 +41,7 @@ function hasValidCronSecret(req: Request): boolean {
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://moyd.app",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret, sentry-trace, baggage",
 };
 
 // ── Auth helper: validate user JWT + require executive_committee membership ──
@@ -77,7 +78,7 @@ async function requireStaffUser(req: Request): Promise<
   const { data: memberRow } = await adminClient
     .from("members")
     .select("executive_committee, email")
-    .eq("id", userData.user.id)
+    .eq("user_id", userData.user.id)
     .maybeSingle();
   if (!memberRow?.executive_committee) {
     return {
@@ -227,9 +228,8 @@ function wrapEmailHtml(subject: string, from: string, date: string, html: string
 }
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
+  const preflight = handleCors(req, { origin: "https://moyd.app" });
+  if (preflight) return preflight;
 
   try {
     const { action, ...params } = await req.json();

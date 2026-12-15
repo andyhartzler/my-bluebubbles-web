@@ -40,18 +40,23 @@ const ALLOWED_METHODS = "POST, OPTIONS";
 const ALLOWED_HEADERS =
   "authorization, x-client-info, apikey, content-type, " +
   "x-supabase-api-version, x-supabase-client-platform, " +
-  "x-supabase-client-platform-version, x-region, sentry-trace, baggage";
+  "x-supabase-client-platform-version, x-region, x-cron-secret, sentry-trace, baggage";
 const MAX_AGE = "86400";
+
+export interface CorsOptions {
+  origin?: string;
+  methods?: string;
+}
 
 // `req` is optional so the ~29 handlers that spread corsHeaders() into their
 // own responses keep working unchanged. Access-Control-Allow-Headers is only
 // read by the browser on the preflight response, so reflecting it in
 // handleCors is what actually fixes the block.
-export function corsHeaders(req?: Request): Record<string, string> {
+export function corsHeaders(req?: Request, opts?: CorsOptions): Record<string, string> {
   const requested = req?.headers.get("access-control-request-headers");
   return {
-    "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
-    "Access-Control-Allow-Methods": ALLOWED_METHODS,
+    "Access-Control-Allow-Origin": opts?.origin ?? ALLOWED_ORIGIN,
+    "Access-Control-Allow-Methods": opts?.methods ?? ALLOWED_METHODS,
     "Access-Control-Allow-Headers": requested && requested.trim().length > 0
       ? requested
       : ALLOWED_HEADERS,
@@ -59,16 +64,16 @@ export function corsHeaders(req?: Request): Record<string, string> {
   };
 }
 
-export function handleCors(req: Request): Response | null {
+export function handleCors(req: Request, opts?: CorsOptions): Response | null {
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders(req) });
+    return new Response(null, { status: 204, headers: corsHeaders(req, opts) });
   }
   return null;
 }
 
-export function withCors(headers: HeadersInit = {}): Headers {
+export function withCors(headers: HeadersInit = {}, req?: Request, opts?: CorsOptions): Headers {
   const h = new Headers(headers);
-  for (const [k, v] of Object.entries(corsHeaders())) {
+  for (const [k, v] of Object.entries(corsHeaders(req, opts))) {
     h.set(k, v);
   }
   return h;

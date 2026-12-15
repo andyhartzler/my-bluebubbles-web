@@ -28,6 +28,7 @@
 //       { action: "content", file_id: "..." } -> { file_id, text }
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 
 const DRIVE_SUBJECT = "andrew@moyoungdemocrats.org";
@@ -43,16 +44,10 @@ const DOC_MIME = "application/vnd.google-apps.document";
 const AGENDA_CUTOFF = "2025-06-01T00:00:00Z";
 const MAX_TEXT_BYTES = 200_000;
 
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, req?: Request) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...cors, "Content-Type": "application/json" },
+    headers: { ...corsHeaders(req), "Content-Type": "application/json" },
   });
 
 interface DriveFile {
@@ -76,16 +71,16 @@ export interface Agenda {
 
 async function requireStaff(req: Request): Promise<Response | null> {
   const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer /i, "").trim();
-  if (!jwt) return json({ error: "Missing Authorization header" }, 401);
+  if (!jwt) return json({ error: "Missing Authorization header" }, 401, req);
   const userClient = createClient(
     Deno.env.get("SUPABASE_URL") ?? "",
     Deno.env.get("SUPABASE_ANON_KEY") ?? "",
     { global: { headers: { Authorization: `Bearer ${jwt}` } } },
   );
   const { data: userData, error: authErr } = await userClient.auth.getUser(jwt);
-  if (authErr || !userData?.user) return json({ error: "Invalid or expired JWT" }, 401);
+  if (authErr || !userData?.user) return json({ error: "Invalid or expired JWT" }, 401, req);
   const { data: staff, error: staffErr } = await userClient.rpc("is_staff");
-  if (staffErr || staff !== true) return json({ error: "Forbidden: staff access required" }, 403);
+  if (staffErr || staff !== true) return json({ error: "Forbidden: staff access required" }, 403, req);
   return null;
 }
 
@@ -170,29 +165,30 @@ async function listAgendas(token: string): Promise<Agenda[]> {
     .sort((a, b) => b.meeting_date.localeCompare(a.meeting_date));
 }
 
-async function agendaText(fileId: string, token: string): Promise<Response> {
+async function agendaText(fileId: string, token: string, req: Request): Promise<Response> {
   // Re-check the file against the list rules before exporting it, so a caller
   // cannot read an arbitrary doc by passing its id.
   const meta = await driveGet(`/files/${encodeURIComponent(fileId)}`, {
     supportsAllDrives: "true",
     fields: "id, name, mimeType, createdTime, modifiedTime, webViewLink, trashed",
   }, token);
-  if (meta.status === 404) return json({ error: "agenda not found" }, 404);
+  if (meta.status === 404) return json({ error: "agenda not found" }, 404, req);
   if (!meta.ok) throw new Error(`Drive get ${meta.status}: ${(await meta.text()).slice(0, 300)}`);
   const file: DriveFile = await meta.json();
-  if (!toAgenda(file)) return json({ error: "not an agenda" }, 404);
+  if (!toAgenda(file)) return json({ error: "not an agenda" }, 404, req);
 
   const res = await driveGet(`/files/${encodeURIComponent(fileId)}/export`, { mimeType: "text/plain" }, token);
   if (!res.ok) throw new Error(`Drive export ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  let text = (await res.text()).replace(/^﻿/, "").replace(/\r\n/g, "\n").trim();
+  let text = (await res.text()).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
   if (text.length > MAX_TEXT_BYTES) text = text.slice(0, MAX_TEXT_BYTES);
-  return json({ file_id: file.id, text });
+  return json({ file_id: file.id, text }, 200, req);
 }
 
 if (import.meta.main) {
   Deno.serve(async (req) => {
-    if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    const preflight = handleCors(req);
+    if (preflight) return preflight;
+    if (req.method !== "POST") return json({ error: "POST only" }, 405, req);
 
     const denied = await requireStaff(req);
     if (denied) return denied;
@@ -201,18 +197,18 @@ if (import.meta.main) {
       const body = await req.json().catch(() => ({}));
       const token = await getGoogleAccessToken({ subject: DRIVE_SUBJECT, scopes: [DRIVE_SCOPE] });
       if (body.action === "list") {
-        return json({ agendas: await listAgendas(token) });
+        return json({ agendas: await listAgendas(token) }, 200, req);
       }
       if (body.action === "content") {
         const fileId = typeof body.file_id === "string" ? body.file_id.trim() : "";
-        if (!/^[A-Za-z0-9_-]{10,}$/.test(fileId)) return json({ error: "file_id is required" }, 400);
-        return await agendaText(fileId, token);
+        if (!/^[A-Za-z0-9_-]{10,}$/.test(fileId)) return json({ error: "file_id is required" }, 400, req);
+        return await agendaText(fileId, token, req);
       }
-      return json({ error: 'action must be "list" or "content"' }, 400);
+      return json({ error: 'action must be "list" or "content"' }, 400, req);
     } catch (e) {
       const msg = String((e as Error)?.message || e);
       console.error("[meeting-agendas]", msg);
-      return json({ error: msg }, 500);
+      return json({ error: msg }, 500, req);
     }
   });
 }
