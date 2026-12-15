@@ -15,26 +15,21 @@ class CalendarException implements Exception {
   String toString() => 'CalendarException: $message';
 }
 
-/// Response from Google Calendar API via edge function
-class GoogleCalendarEventResponse {
-  final String googleEventId;
-  final String? htmlLink;
-
-  const GoogleCalendarEventResponse({
-    required this.googleEventId,
-    this.htmlLink,
-  });
-
-  factory GoogleCalendarEventResponse.fromJson(Map<String, dynamic> json) {
-    return GoogleCalendarEventResponse(
-      googleEventId: json['google_event_id'] as String,
-      htmlLink: json['html_link'] as String?,
-    );
-  }
-}
-
-/// Service for managing calendar events through Supabase and Google Calendar
+/// Service for managing calendar events in Supabase `calendar_events`.
+///
+/// Google Calendar sync is one-way (`sync-google-calendar` pulls the shared
+/// organization calendar into Supabase hourly). CRM creates, edits, and
+/// cancellations write directly to `calendar_events`.
 class CalendarService {
+  /// Shared MOYD Organization Google Calendar ID (same default as the
+  /// `sync-google-calendar` edge function).
+  static const String organizationCalendarId =
+      'c_6592cac54ba266ece6da65d53f941b3cfa7a465d63cd569e745d3980fdba7a23@group.calendar.google.com';
+
+  /// Public iCalendar (.ics) subscription URL for the shared MOYD calendar.
+  static String get organizationCalendarIcsUrl =>
+      'https://calendar.google.com/calendar/ical/${Uri.encodeComponent(organizationCalendarId)}/public/basic.ics';
+
   static final CalendarService _instance = CalendarService._internal();
   factory CalendarService() => _instance;
   CalendarService._internal();
@@ -46,7 +41,7 @@ class CalendarService {
 
   SupabaseClient get _client => _supabase.client;
 
-  /// Creates a new calendar event, optionally syncing to Google Calendar
+  /// Creates a new calendar event in Supabase `calendar_events`.
   Future<CalendarEvent> createEvent({
     required String title,
     String? description,
@@ -58,28 +53,9 @@ class CalendarService {
     String eventType = 'event', // 'event', 'committee', 'social', etc.
     String? committeeName,
     String? createdBy,
-    bool syncToGoogleCalendar = true,
   }) async {
     await _ensureInitialized();
 
-    String? googleEventId;
-
-    // Step 1: Create event in Google Calendar if requested
-    if (syncToGoogleCalendar) {
-      final response = await _createGoogleCalendarEvent(
-        title: title,
-        description: description,
-        location: location,
-        startTime: startTime,
-        endTime: endTime,
-        allDay: isAllDay,
-        timezone: 'America/Chicago',
-        recurrenceRule: recurrenceRule,
-      );
-      googleEventId = response.googleEventId;
-    }
-
-    // Step 2: Save to calendar_events table
     final eventId = _uuid.v4();
     final now = DateTime.now();
 
@@ -96,28 +72,19 @@ class CalendarService {
       eventType: eventType,
       committeeName: committeeName,
       createdBy: createdBy,
-      googleEventId: googleEventId,
       status: EventStatus.confirmed,
     );
 
     try {
       await _client.from('calendar_events').insert(event.toJson());
     } catch (e) {
-      // If database insert fails and we created a Google event, try to delete it
-      if (googleEventId != null) {
-        try {
-          await _deleteGoogleCalendarEvent(googleEventId);
-        } catch (_) {
-          // Ignore cleanup error
-        }
-      }
       throw CalendarException('Failed to save event to database: $e', cause: e);
     }
 
     return event;
   }
 
-  /// Updates an existing calendar event
+  /// Updates an existing calendar event in Supabase `calendar_events`.
   Future<CalendarEvent> updateEvent({
     required CalendarEvent event,
     String? title,
@@ -139,21 +106,6 @@ class CalendarService {
     final newAllDay = isAllDay ?? event.isAllDay;
     final newRecurrenceRule = recurrenceRule ?? event.recurrenceRule;
     final newEventType = eventType ?? event.eventType;
-
-    // Update Google Calendar if we have a Google event ID
-    if (event.googleEventId != null) {
-      await _updateGoogleCalendarEvent(
-        googleEventId: event.googleEventId!,
-        title: newTitle,
-        description: newDescription,
-        location: newLocation,
-        startTime: newStartTime,
-        endTime: newEndTime,
-        allDay: newAllDay,
-        timezone: 'America/Chicago',
-        recurrenceRule: newRecurrenceRule,
-      );
-    }
 
     // Update in database
     final updatedEvent = event.copyWith(
@@ -190,14 +142,9 @@ class CalendarService {
     return updatedEvent;
   }
 
-  /// Cancels (soft deletes) an event
+  /// Cancels (soft deletes) an event in Supabase `calendar_events`.
   Future<CalendarEvent> cancelEvent(CalendarEvent event) async {
     await _ensureInitialized();
-
-    // Delete from Google Calendar if we have a Google event ID
-    if (event.googleEventId != null) {
-      await _deleteGoogleCalendarEvent(event.googleEventId!);
-    }
 
     // Update status in database
     final now = DateTime.now();
@@ -381,29 +328,6 @@ class CalendarService {
     }
   }
 
-  /// Gets the Google Calendar subscription URL
-  Future<String?> getCalendarSubscriptionUrl({String? committeeName}) async {
-    await _ensureInitialized();
-
-    try {
-      final response = await _client.functions.invoke(
-        'calendar-get-subscription-url',
-        body: {
-          if (committeeName != null) 'committee_name': committeeName,
-        },
-      );
-
-      if (response.status != 200) {
-        return null;
-      }
-
-      final data = response.data as Map<String, dynamic>;
-      return data['subscription_url'] as String?;
-    } catch (e) {
-      throw CalendarException('Failed to get subscription URL: $e', cause: e);
-    }
-  }
-
   // Private helper methods
 
   Future<void> _ensureInitialized() async {
@@ -417,119 +341,6 @@ class CalendarService {
 
     if (!_supabase.isInitialized) {
       throw CalendarException('Supabase is not configured');
-    }
-  }
-
-  Future<GoogleCalendarEventResponse> _createGoogleCalendarEvent({
-    required String title,
-    String? description,
-    String? location,
-    required DateTime startTime,
-    required DateTime endTime,
-    required bool allDay,
-    required String timezone,
-    String? recurrenceRule,
-  }) async {
-    try {
-      final response = await _client.functions.invoke(
-        'calendar-create-event',
-        body: {
-          'title': title,
-          if (description != null && description.isNotEmpty)
-            'description': description,
-          if (location != null && location.isNotEmpty) 'location': location,
-          'start_time': startTime.toUtc().toIso8601String(),
-          'end_time': endTime.toUtc().toIso8601String(),
-          'all_day': allDay,
-          'timezone': timezone,
-          if (recurrenceRule != null) 'recurrence_rule': recurrenceRule,
-        },
-      );
-
-      final statusCode = response.status;
-      if (statusCode != 200) {
-        final data = response.data;
-        final errorMessage = data is Map
-            ? (data['error']?.toString() ?? 'Unknown error')
-            : 'Unknown error';
-        throw CalendarException(
-            'Failed to create Google Calendar event (HTTP $statusCode): $errorMessage');
-      }
-
-      final data = response.data as Map<String, dynamic>;
-      return GoogleCalendarEventResponse.fromJson(data);
-    } catch (e) {
-      if (e is CalendarException) rethrow;
-      throw CalendarException('Failed to create Google Calendar event: $e',
-          cause: e);
-    }
-  }
-
-  Future<void> _updateGoogleCalendarEvent({
-    required String googleEventId,
-    required String title,
-    String? description,
-    String? location,
-    required DateTime startTime,
-    required DateTime endTime,
-    required bool allDay,
-    required String timezone,
-    String? recurrenceRule,
-  }) async {
-    try {
-      final response = await _client.functions.invoke(
-        'calendar-update-event',
-        body: {
-          'google_event_id': googleEventId,
-          'title': title,
-          if (description != null) 'description': description,
-          if (location != null) 'location': location,
-          'start_time': startTime.toUtc().toIso8601String(),
-          'end_time': endTime.toUtc().toIso8601String(),
-          'all_day': allDay,
-          'timezone': timezone,
-          if (recurrenceRule != null) 'recurrence_rule': recurrenceRule,
-        },
-      );
-
-      final statusCode = response.status;
-      if (statusCode != 200) {
-        final data = response.data;
-        final errorMessage = data is Map
-            ? (data['error']?.toString() ?? 'Unknown error')
-            : 'Unknown error';
-        throw CalendarException(
-            'Failed to update Google Calendar event (HTTP $statusCode): $errorMessage');
-      }
-    } catch (e) {
-      if (e is CalendarException) rethrow;
-      throw CalendarException('Failed to update Google Calendar event: $e',
-          cause: e);
-    }
-  }
-
-  Future<void> _deleteGoogleCalendarEvent(String googleEventId) async {
-    try {
-      final response = await _client.functions.invoke(
-        'calendar-delete-event',
-        body: {
-          'google_event_id': googleEventId,
-        },
-      );
-
-      final statusCode = response.status;
-      if (statusCode != 200) {
-        final data = response.data;
-        final errorMessage = data is Map
-            ? (data['error']?.toString() ?? 'Unknown error')
-            : 'Unknown error';
-        throw CalendarException(
-            'Failed to delete Google Calendar event (HTTP $statusCode): $errorMessage');
-      }
-    } catch (e) {
-      if (e is CalendarException) rethrow;
-      throw CalendarException('Failed to delete Google Calendar event: $e',
-          cause: e);
     }
   }
 }

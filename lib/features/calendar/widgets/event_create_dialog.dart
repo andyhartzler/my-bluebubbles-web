@@ -48,7 +48,6 @@ class _EventCreateDialogState extends State<EventCreateDialog> {
   late TimeOfDay _endTime;
   bool _allDay = false;
   String _eventType = 'event'; // 'event', 'committee', 'social', 'deadline'
-  bool _syncToGoogle = true;
 
   bool _isLoading = false;
   String? _error;
@@ -81,7 +80,6 @@ class _EventCreateDialogState extends State<EventCreateDialog> {
       _endTime = TimeOfDay.fromDateTime(event.endTime.toLocal());
       _allDay = event.allDay;
       _eventType = event.eventType ?? 'event';
-      _syncToGoogle = event.googleEventId != null;
     } else {
       // Default to now rounded to next hour
       final now = DateTime.now();
@@ -332,44 +330,6 @@ class _EventCreateDialogState extends State<EventCreateDialog> {
                               },
                       ),
 
-                      const SizedBox(height: 16),
-
-                      // Sync to Google Calendar
-                      if (!_isEditing)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF2C2C2E)
-                                : const Color(0xFFF3F4F6),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: SwitchListTile(
-                            title: Text(
-                              'Sync to Google Calendar',
-                              style: TextStyle(
-                                color: isDark ? Colors.white : const Color(0xFF1A1A1A),
-                              ),
-                            ),
-                            subtitle: Text(
-                              'Add to shared organization calendar',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isDark
-                                    ? const Color(0xFF98989F)
-                                    : const Color(0xFF6B7280),
-                              ),
-                            ),
-                            value: _syncToGoogle,
-                            onChanged: _isLoading
-                                ? null
-                                : (value) {
-                                    setState(() => _syncToGoogle = value);
-                                  },
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-
                       // Error message
                       if (_error != null) ...[
                         const SizedBox(height: 16),
@@ -611,7 +571,6 @@ class _EventCreateDialogState extends State<EventCreateDialog> {
           eventType: _eventType,
           committeeName: widget.committeeName,
           createdBy: _currentUserId,
-          syncToGoogleCalendar: _syncToGoogle,
         );
       }
 

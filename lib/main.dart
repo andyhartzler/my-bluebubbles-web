@@ -380,6 +380,25 @@ Future<void> initSentry() async {
       const release = String.fromEnvironment('SENTRY_RELEASE');
       if (release.isNotEmpty) options.release = release;
       options.tracesSampleRate = 0.2;
+      // Only attach distributed-tracing headers (sentry-trace, baggage) to our
+      // own Supabase origin so third-party URLs can never be broken by CORS
+      // preflight rejections.
+      const supabaseUrlDefine = String.fromEnvironment('SUPABASE_URL');
+      const supabaseUrlNextDefine =
+          String.fromEnvironment('NEXT_PUBLIC_SUPABASE_URL');
+      final supabaseOrigin = supabaseUrlDefine.isNotEmpty
+          ? supabaseUrlDefine
+          : (supabaseUrlNextDefine.isNotEmpty
+                ? supabaseUrlNextDefine
+                : 'https://faajpcarasilbfndzkmd.supabase.co');
+      final supabaseHost = Uri.tryParse(supabaseOrigin)?.host ?? '';
+      options.tracePropagationTargets
+        ..clear()
+        ..add(
+          supabaseHost.isNotEmpty
+              ? '^https://${RegExp.escape(supabaseHost)}/'
+              : r'^https://faajpcarasilbfndzkmd\.supabase\.co/',
+        );
       options.sendDefaultPii = false;
       // Failed HTTP requests (Supabase, BlueBubbles, edge fns) become events.
       options.captureFailedRequests = true;

@@ -129,30 +129,39 @@ class GlobalSearchTranscript {
   final String? storageUri;
   final DateTime? createdAt;
 
-  static GlobalSearchTranscript fromJson(Map<String, dynamic> json) {
+  static GlobalSearchTranscript fromMeetingRow(Map<String, dynamic> json) {
     final idValue = json['id']?.toString() ?? '';
-    final meetingId = json['meeting_id']?.toString();
-    final createdAt = _tryParseDateTime(json['created_at']) ?? _tryParseDateTime(json['indexed_at']);
+    final meetingTitle = json['meeting_title']?.toString().trim();
+    final createdAt = _tryParseDateTime(json['meeting_date']);
+    final rawPath = json['transcript_file_path']?.toString().trim();
 
-    final rawStorage = json['storage_path'] ?? json['file_path'] ?? json['transcript_path'];
-    final bucket = json['bucket']?.toString();
     String? storageUri;
-    if (rawStorage is String && rawStorage.isNotEmpty) {
-      if (rawStorage.startsWith('storage://') || rawStorage.startsWith('http')) {
-        storageUri = rawStorage;
+    if (rawPath != null && rawPath.isNotEmpty) {
+      if (rawPath.startsWith('storage://') || rawPath.startsWith('http')) {
+        storageUri = rawPath;
       } else {
-        final normalized = rawStorage.startsWith('/') ? rawStorage.substring(1) : rawStorage;
-        final bucketName = (bucket != null && bucket.isNotEmpty) ? bucket : 'meetings';
-        storageUri = 'storage://$bucketName/$normalized';
+        final normalized = rawPath.startsWith('/') ? rawPath.substring(1) : rawPath;
+        storageUri = 'storage://meetings/$normalized';
       }
     }
 
+    final rawSummary = json['executive_recap']?.toString().trim();
+    final summary = (rawSummary != null && rawSummary.length > 180)
+        ? '${rawSummary.substring(0, 177)}...'
+        : rawSummary;
+
+    final fileName = (rawPath != null && rawPath.isNotEmpty)
+        ? rawPath.split('/').last
+        : null;
+
     return GlobalSearchTranscript(
       id: idValue,
-      meetingId: meetingId?.isEmpty ?? true ? null : meetingId,
-      meetingTitle: json['meeting_title']?.toString(),
-      title: json['title']?.toString() ?? json['name']?.toString(),
-      summary: json['summary']?.toString() ?? json['description']?.toString(),
+      meetingId: idValue.isEmpty ? null : idValue,
+      meetingTitle: null,
+      title: (meetingTitle != null && meetingTitle.isNotEmpty)
+          ? '$meetingTitle Transcript'
+          : (fileName ?? 'Transcript'),
+      summary: summary,
       storageUri: storageUri,
       createdAt: createdAt,
     );
@@ -307,16 +316,27 @@ class GlobalSearchService {
 
     try {
       final client = _supabase.client;
-      var query = client.from('meeting_transcripts').select('*');
+      var query = client
+          .from('meetings')
+          .select(
+            'id, meeting_title, meeting_date, transcript_file_path, executive_recap',
+          )
+          .not('transcript_file_path', 'is', null)
+          .neq('transcript_file_path', '');
       query = query.or(buildIlikeOrClauses(
-        const ['title', 'summary', 'meeting_title'],
+        const [
+          'meeting_title',
+          'transcript_file_path',
+          'executive_recap',
+          'discussion_highlights',
+        ],
         rawQuery,
       ));
-      final response = await query.limit(25);
+      final response = await query.order('meeting_date', ascending: false).limit(25);
       final rows = _coerceList(response);
       final transcripts = rows
-          .map(GlobalSearchTranscript.fromJson)
-          .where((transcript) => transcript.id.isNotEmpty)
+          .map(GlobalSearchTranscript.fromMeetingRow)
+          .where((transcript) => transcript.id.isNotEmpty && transcript.storageUri != null)
           .toList()
         ..sort((a, b) {
           final aDate = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);

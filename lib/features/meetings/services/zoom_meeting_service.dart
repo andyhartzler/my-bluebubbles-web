@@ -3,7 +3,6 @@ import 'package:uuid/uuid.dart';
 
 import 'package:bluebubbles/features/meetings/models/scheduled_meeting.dart';
 import 'package:bluebubbles/features/meetings/models/meeting_invitee.dart';
-import 'package:bluebubbles/models/crm/member.dart';
 import 'package:bluebubbles/services/crm/supabase_service.dart';
 
 /// Exception thrown when Zoom meeting operations fail
@@ -215,44 +214,6 @@ class ZoomMeetingService {
     }
 
     return cancelledMeeting;
-  }
-
-  /// Sends meeting invites to committee members
-  Future<void> sendMeetingInvites({
-    required String meetingId,
-    required List<Member> members,
-    bool sendEmail = true,
-    bool sendSms = false,
-  }) async {
-    await _ensureInitialized();
-
-    if (!sendEmail && !sendSms) {
-      return; // Nothing to send
-    }
-
-    // Call the send-meeting-invites edge function
-    try {
-      final response = await _client.functions.invoke(
-        'send-meeting-invites',
-        body: {
-          'meeting_id': meetingId,
-          'send_email': sendEmail,
-          'send_sms': sendSms,
-        },
-      );
-
-      final statusCode = response.status;
-      if (statusCode != 200) {
-        final data = response.data is Map<String, dynamic>
-            ? response.data as Map<String, dynamic>
-            : null;
-        final errorMessage = data?['error']?.toString() ?? 'Unknown error';
-        throw ZoomMeetingException('Failed to send invites (HTTP $statusCode): $errorMessage');
-      }
-    } catch (e) {
-      if (e is ZoomMeetingException) rethrow;
-      throw ZoomMeetingException('Failed to send meeting invites: $e', cause: e);
-    }
   }
 
   /// Gets upcoming meetings for a committee

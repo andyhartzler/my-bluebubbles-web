@@ -33,6 +33,7 @@ class _CommitteeOverviewTabState extends State<CommitteeOverviewTab> {
   bool _loading = true;
   String? _error;
   bool _schoolsExpanded = false; // Collapsed by default
+  int _calendarReloadVersion = 0;
 
   Committee get committee => widget.committee;
 
@@ -137,6 +138,7 @@ class _CommitteeOverviewTabState extends State<CommitteeOverviewTab> {
           ),
           const SizedBox(height: 24),
           ResponsiveCalendarWidget(
+            key: ValueKey(_calendarReloadVersion),
             committeeName: committee.name,
             accentColor: committee.primaryColor,
             onAddEvent: () => _showAddEventDialog(context),
@@ -962,8 +964,10 @@ class _CommitteeOverviewTabState extends State<CommitteeOverviewTab> {
     );
 
     if (event != null && mounted) {
-      // Refresh the page to show new event
-      setState(() {});
+      // Refresh the calendar widget to show the newly created event
+      setState(() {
+        _calendarReloadVersion++;
+      });
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Event "${event.title}" created')));

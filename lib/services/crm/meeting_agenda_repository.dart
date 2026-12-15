@@ -1,3 +1,5 @@
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException, FunctionResponse;
+
 import 'package:bluebubbles/models/crm/meeting_agenda.dart';
 import 'package:bluebubbles/services/crm/supabase_service.dart';
 
@@ -45,7 +47,16 @@ class MeetingAgendaRepository {
     if (!_supabase.isInitialized) {
       throw const MeetingAgendaException('CRM Supabase is not configured.');
     }
-    final response = await _supabase.client.functions.invoke('meeting-agendas', body: body);
+    final FunctionResponse response;
+    try {
+      response = await _supabase.client.functions.invoke('meeting-agendas', body: body);
+    } on FunctionException catch (e) {
+      final details = e.details;
+      final error = details is Map ? details['error']?.toString() : null;
+      throw MeetingAgendaException(
+        error ?? 'Agendas could not be loaded (HTTP ${e.status}).',
+      );
+    }
     final data = response.data;
     if (response.status != 200 || data is! Map) {
       final error = data is Map ? data['error']?.toString() : null;

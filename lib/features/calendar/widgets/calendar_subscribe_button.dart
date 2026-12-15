@@ -4,8 +4,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bluebubbles/features/calendar/services/calendar_service.dart';
 
-/// Button widget for subscribing to a Google Calendar
-class CalendarSubscribeButton extends StatefulWidget {
+/// Button widget for subscribing to the shared MOYD Google Calendar
+class CalendarSubscribeButton extends StatelessWidget {
   final String? committeeName;
   final Color? accentColor;
 
@@ -15,50 +15,12 @@ class CalendarSubscribeButton extends StatefulWidget {
     this.accentColor,
   });
 
-  @override
-  State<CalendarSubscribeButton> createState() => _CalendarSubscribeButtonState();
-}
-
-class _CalendarSubscribeButtonState extends State<CalendarSubscribeButton> {
-  final CalendarService _calendarService = CalendarService();
-  bool _loading = false;
-  String? _subscriptionUrl;
-
-  Future<void> _fetchSubscriptionUrl() async {
-    if (_subscriptionUrl != null) return;
-
-    setState(() => _loading = true);
-
-    try {
-      final url = await _calendarService.getCalendarSubscriptionUrl(
-        committeeName: widget.committeeName,
-      );
-      if (mounted) {
-        setState(() {
-          _subscriptionUrl = url;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _loading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to get subscription URL: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _showSubscribeDialog() async {
-    await _fetchSubscriptionUrl();
-
-    if (!mounted || _subscriptionUrl == null) return;
-
+  void _showSubscribeDialog(BuildContext context) {
     showDialog(
       context: context,
       builder: (context) => _SubscribeDialog(
-        subscriptionUrl: _subscriptionUrl!,
-        committeeName: widget.committeeName,
+        calendarId: CalendarService.organizationCalendarId,
+        subscriptionUrl: CalendarService.organizationCalendarIcsUrl,
       ),
     );
   }
@@ -66,35 +28,29 @@ class _CalendarSubscribeButtonState extends State<CalendarSubscribeButton> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final foregroundColor =
+        accentColor ?? (isDark ? Colors.white : const Color(0xFF374151));
+    final borderColor = accentColor != null
+        ? accentColor!.withOpacity(0.4)
+        : (isDark ? const Color(0xFF38383A) : const Color(0xFFD1D5DB));
 
     return OutlinedButton.icon(
-      onPressed: _loading ? null : _showSubscribeDialog,
-      icon: _loading
-          ? SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: isDark ? Colors.white : const Color(0xFF374151),
-              ),
-            )
-          : Icon(
-              Icons.add_alert_outlined,
-              size: 16,
-              color: isDark ? Colors.white : const Color(0xFF374151),
-            ),
+      onPressed: () => _showSubscribeDialog(context),
+      icon: Icon(
+        Icons.add_alert_outlined,
+        size: 16,
+        color: foregroundColor,
+      ),
       label: Text(
         'Subscribe',
         style: TextStyle(
           fontSize: 13,
-          color: isDark ? Colors.white : const Color(0xFF374151),
+          color: foregroundColor,
         ),
       ),
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        side: BorderSide(
-          color: isDark ? const Color(0xFF38383A) : const Color(0xFFD1D5DB),
-        ),
+        side: BorderSide(color: borderColor),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8),
         ),
@@ -104,12 +60,12 @@ class _CalendarSubscribeButtonState extends State<CalendarSubscribeButton> {
 }
 
 class _SubscribeDialog extends StatelessWidget {
+  final String calendarId;
   final String subscriptionUrl;
-  final String? committeeName;
 
   const _SubscribeDialog({
+    required this.calendarId,
     required this.subscriptionUrl,
-    this.committeeName,
   });
 
   Future<void> _copyUrl(BuildContext context) async {
@@ -127,7 +83,7 @@ class _SubscribeDialog extends StatelessWidget {
 
   Future<void> _openGoogleCalendar(BuildContext context) async {
     final googleCalendarUrl = Uri.parse(
-      'https://calendar.google.com/calendar/render?cid=${Uri.encodeComponent(subscriptionUrl)}',
+      'https://calendar.google.com/calendar/render?cid=${Uri.encodeComponent(calendarId)}',
     );
 
     if (await canLaunchUrl(googleCalendarUrl)) {
@@ -147,9 +103,7 @@ class _SubscribeDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final calendarName = committeeName != null
-        ? '$committeeName Calendar'
-        : 'MOYD Calendar';
+    const calendarName = 'MOYD Organization Calendar';
 
     return Dialog(
       backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
