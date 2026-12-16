@@ -45,4 +45,16 @@ void main() {
     expect(result.length, 1);
     expect(result['exec-a']?.fileId, 'a1');
   });
+
+  test('agendas no meeting took are listed once their day has passed', () {
+    final past = _agenda('past', 'Executive Committee Agenda 11/11/25', DateTime(2025, 11, 11));
+    final taken = _agenda('taken', 'Executive Committee Agenda 09/01/26', day);
+    final future = _agenda('future', 'Executive Committee Agenda 12/29/26', DateTime(2026, 12, 29));
+    final result = unmatchedPastAgendas(
+      [future, taken, past],
+      {'m1': taken},
+      DateTime(2026, 12, 16, 13, 30),
+    );
+    expect(result.map((a) => a.fileId), ['past']);
+  });
 }

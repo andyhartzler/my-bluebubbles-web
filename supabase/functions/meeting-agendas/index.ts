@@ -159,10 +159,27 @@ async function listAgendas(token: string): Promise<Agenda[]> {
     pageToken = page.nextPageToken ?? "";
   } while (pageToken);
 
-  return files
-    .map(toAgenda)
-    .filter((a): a is Agenda => a !== null)
+  return dedupe(files.map(toAgenda).filter((a): a is Agenda => a !== null))
     .sort((a, b) => b.meeting_date.localeCompare(a.meeting_date));
+}
+
+// One Executive Committee or all-member meeting has one agenda. When a draft
+// and the real doc share a date (06/09/26 has a near-empty copy beside the
+// full one), keep the one edited last. Other kinds can legitimately share a
+// day (two committees), so they are left alone. Exported for the test.
+export function dedupe(agendas: Agenda[]): Agenda[] {
+  const kept = new Map<string, Agenda>();
+  const rest: Agenda[] = [];
+  for (const a of agendas) {
+    if (a.kind === "other") {
+      rest.push(a);
+      continue;
+    }
+    const key = `${a.meeting_date}|${a.kind}`;
+    const current = kept.get(key);
+    if (!current || a.modified_time > current.modified_time) kept.set(key, a);
+  }
+  return [...kept.values(), ...rest];
 }
 
 async function agendaText(fileId: string, token: string, req: Request): Promise<Response> {
