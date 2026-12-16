@@ -1,6 +1,8 @@
 // sentry-log-relay: forwards Supabase platform-level failures to Sentry.
 // Runs every 5 minutes via pg_cron (x-cron-secret auth, vault-stored).
 // Categories: auth failures, storage errors, API 5xx, 429s/traffic bursts, postgres errors.
+// Also: a 6-hourly digest of every edge function's runtime error logs, sent to
+// the supabase-edge Sentry project (see EDGE FUNCTION DIGEST below).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const PROJECT_REF = "faajpcarasilbfndzkmd";
@@ -16,6 +18,11 @@ const CRON_SECRET = Deno.env.get("RELAY_CRON_SECRET") ?? "";
 const MGMT_TOKEN = Deno.env.get("MGMT_API_TOKEN") ?? "";
 const SENTRY_DSN = Deno.env.get("SENTRY_DSN_PLATFORM") ?? "";
 const BURST_THRESHOLD = Number(Deno.env.get("BURST_THRESHOLD") ?? "5000");
+// A DSN is a public client key, not a credential: it can only submit events.
+// The fallback is the supabase-edge project's default key, so the digest still
+// lands when the SENTRY_DSN_EDGE secret is absent.
+const SENTRY_DSN_EDGE = Deno.env.get("SENTRY_DSN_EDGE") ||
+  "https://0f72da8e3bfd690d29e7bd2f9f4cdaac@o4511748765253632.ingest.us.sentry.io/4511749746327552";
 
 interface EdgeRow {
   ts: string;
@@ -48,8 +55,11 @@ async function sendSentryEvent(opts: {
   fingerprint: string[];
   tags: Record<string, string>;
   extra: Record<string, unknown>;
+  // Defaults to the supabase-platform project.
+  dsn?: string;
+  source?: string;
 }): Promise<string | null> {
-  const { key, host, projectId } = dsnParts(SENTRY_DSN);
+  const { key, host, projectId } = dsnParts(opts.dsn ?? SENTRY_DSN);
   const eventId = crypto.randomUUID().replace(/-/g, "");
   const now = new Date().toISOString();
   const event = {
@@ -60,7 +70,7 @@ async function sendSentryEvent(opts: {
     logger: "sentry-log-relay",
     message: opts.message,
     fingerprint: opts.fingerprint,
-    tags: { source: "supabase-platform-logs", ...opts.tags },
+    tags: { source: opts.source ?? "supabase-platform-logs", ...opts.tags },
     extra: opts.extra,
     server_name: `supabase/${PROJECT_REF}`,
   };
@@ -316,6 +326,133 @@ function pathGroup(path: string): string {
     .split("/").slice(0, 5).join("/");
 }
 
+// EDGE FUNCTION DIGEST
+//
+// Only nine of the project's ~150 edge functions import _shared/sentry.ts, so
+// a function that catches its own failure and logs it with console.error never
+// reaches Sentry at all. On 2026-12-09 that hid 287 "BB connectivity check
+// failed" lines and a Plaid "UNAUTHORIZED_ENVIRONMENT" sync failure. A crash
+// that answers 5xx is already covered above at the gateway; this covers the
+// handled failures, plus isolates the runtime shut down for a resource limit.
+//
+// It reads the function_logs source, so it reaches every function without
+// redeploying any of them.
+//
+// Cadence is deliberately slow. The org's error quota ran out mid-November and
+// Sentry dropped every error from every project for about two weeks, so this
+// sends at most one event per function and message shape per six-hour block,
+// and at most FN_DIGEST_MAX_EVENTS per block, the noisiest first.
+//
+// No state is needed: relay windows are contiguous, so exactly one run's
+// window contains each block boundary, and that run reports the block that just
+// closed.
+const FN_DIGEST_HOURS = 6;
+const FN_DIGEST_MAX_EVENTS = 15;
+// Shutdown reasons that are the runtime working normally rather than a limit.
+const BENIGN_SHUTDOWNS = ["EarlyDrop", "TerminationRequested", "EventLoopCompleted"];
+// Its own failures already report as relay-failure in supabase-platform.
+const DIGEST_SKIP_SLUGS = new Set(["sentry-log-relay"]);
+
+interface FnLogRow {
+  ts: string;
+  fid: string;
+  et: string;
+  reason: string | null;
+  msg: string;
+}
+
+function digestBlockFor(start: Date, end: Date): { start: Date; end: Date } | null {
+  const ms = FN_DIGEST_HOURS * 3_600_000;
+  const boundary = Math.floor(end.getTime() / ms) * ms;
+  // The window is (start, end]. A boundary equal to start belonged to the
+  // previous run, whose end it was.
+  if (boundary <= start.getTime()) return null;
+  return { start: new Date(boundary - ms), end: new Date(boundary) };
+}
+
+async function functionSlugs(): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  try {
+    const res = await fetch(`https://api.supabase.com/v1/projects/${PROJECT_REF}/functions`, {
+      headers: { Authorization: `Bearer ${MGMT_TOKEN}` },
+    });
+    if (!res.ok) {
+      console.error("function list failed", res.status, (await res.text()).slice(0, 200));
+      return map;
+    }
+    for (const f of (await res.json()) as { id: string; slug: string }[]) map.set(f.id, f.slug);
+  } catch (e) {
+    console.error("function list failed", String(e));
+  }
+  return map;
+}
+
+async function reportFunctionDigest(block: { start: Date; end: Date }): Promise<string[]> {
+  const FN_SQL = `
+    select toString(timestamp) as ts,
+           log_attributes['function_id'] as fid,
+           log_attributes['event_type'] as et,
+           nullIf(log_attributes['reason'], '') as reason,
+           event_message as msg
+    from logs
+    where source = 'function_logs'
+      and (log_attributes['level'] = 'error'
+           or (log_attributes['event_type'] = 'Shutdown'
+               and log_attributes['reason'] != ''
+               and log_attributes['reason'] not in (${BENIGN_SHUTDOWNS.map((r) => `'${r}'`).join(",")})))
+    order by timestamp
+    limit 5000`;
+  const rows = await queryLogs<FnLogRow>(FN_SQL, block.start.toISOString(), block.end.toISOString());
+  if (rows.length === 0) return [];
+
+  const slugs = await functionSlugs();
+  const shape = (r: FnLogRow) =>
+    r.et === "Shutdown"
+      ? `isolate shut down: ${r.reason}`
+      : (r.msg.split("\n")[0] ?? "").replace(/"[^"]*"/g, '"?"').replace(/\d+/g, "N").trim()
+        .slice(0, 120);
+
+  const groups = new Map<string, { slug: string; shape: string; rows: FnLogRow[] }>();
+  for (const r of rows) {
+    const slug = slugs.get(r.fid) ?? r.fid;
+    if (DIGEST_SKIP_SLUGS.has(slug)) continue;
+    const s = shape(r);
+    const k = `${slug}\u0000${s}`;
+    const g = groups.get(k) ?? { slug, shape: s, rows: [] };
+    g.rows.push(r);
+    groups.set(k, g);
+  }
+  const ranked = [...groups.values()].sort((a, b) => b.rows.length - a.rows.length);
+  const sendable = ranked.slice(0, FN_DIGEST_MAX_EVENTS);
+  const omitted = ranked.slice(FN_DIGEST_MAX_EVENTS).map((g) => `${g.slug}: ${g.shape} (${g.rows.length})`);
+
+  const sent: string[] = [];
+  for (const g of sendable) {
+    const isLimit = g.rows[0].et === "Shutdown";
+    const id = await sendSentryEvent({
+      dsn: SENTRY_DSN_EDGE,
+      source: "supabase-function-logs",
+      message: `${g.slug}: ${g.shape}`.slice(0, 200),
+      level: isLimit ? "error" : "warning",
+      fingerprint: ["supabase-edge", "function-log", g.slug, g.shape],
+      tags: { category: "edge-function-logs", function: g.slug },
+      extra: {
+        count: g.rows.length,
+        first_seen: g.rows[0].ts,
+        last_seen: g.rows[g.rows.length - 1].ts,
+        samples: g.rows.slice(0, 3).map((r) => r.msg.slice(0, 600)),
+        digest_start: block.start.toISOString(),
+        digest_end: block.end.toISOString(),
+        groups_in_block: ranked.length,
+        // Shapes past the cap, so nothing is invisible even when it is not sent.
+        groups_omitted: omitted.slice(0, 20),
+      },
+    });
+    if (id) sent.push(`edge-fn:${g.slug}:${id}`);
+  }
+  return sent;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.headers.get("x-cron-secret") !== CRON_SECRET || !CRON_SECRET) {
     return new Response(JSON.stringify({ error: "unauthorized" }), {
@@ -529,6 +666,22 @@ Deno.serve(async (req: Request) => {
       if (id) sent.push(`probes:${id}`);
     }
 
+    // Runs before the watermark moves, but a failure here never holds the
+    // watermark back: the platform categories above have already been sent.
+    let edgeDigest: string | { error: string } | null = null;
+    const block = digestBlockFor(start, cappedEnd);
+    if (block) {
+      try {
+        const ids = await reportFunctionDigest(block);
+        sent.push(...ids);
+        edgeDigest = `${block.start.toISOString()}..${block.end.toISOString()}`;
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        console.error("edge function digest failed (non-fatal):", reason);
+        edgeDigest = { error: reason.slice(0, 200) };
+      }
+    }
+
     const { error: updErr } = await supabase
       .from("sentry_log_relay_state")
       .update({ last_end: endIso })
@@ -549,6 +702,7 @@ Deno.serve(async (req: Request) => {
         connection_probes: probeRows.length,
       },
       sentry_events: sent,
+      edge_function_digest: edgeDigest,
     };
     console.log("relay summary", JSON.stringify(summary));
     return new Response(JSON.stringify(summary), {
