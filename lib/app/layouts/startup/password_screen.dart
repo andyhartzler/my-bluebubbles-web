@@ -234,7 +234,12 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
     final currentSession = client.auth.currentSession;
     var hasSession = currentSession != null;
 
-    final errorParam = Get.parameters['error'] ?? Uri.base.queryParameters['error'];
+    // Supabase redirects with error=access_denied plus error_code and a
+    // readable error_description. Map the most specific one so the member
+    // sees why the link failed instead of the bare "access_denied" code.
+    String? authParam(String key) => Get.parameters[key] ?? Uri.base.queryParameters[key];
+    final errorParam =
+        authParam('error_description') ?? authParam('error_code') ?? authParam('error');
 
     _codeController.clear();
 
@@ -440,6 +445,12 @@ class _SupabaseAuthGateState extends State<SupabaseAuthGate> with WidgetsBinding
       } else if (message.contains('Signups not allowed')) {
         errorMessage =
             'This email is not associated with a Missouri Young Democrats member. If you believe this is an error, please contact info@moyoungdemocrats.org';
+      } else if ((error.statusCode?.startsWith('5') ?? false) ||
+          message.contains('returned from hook')) {
+        // Access checks above already passed; the sign-in email itself failed
+        // to send. Don't tell the member their access is in question.
+        errorMessage =
+            "We couldn't send your sign-in email just now. Please try again in a few minutes, or sign in with your phone number instead.";
       } else if (message.contains('403') || message.contains('unexpected_failure')) {
         // Generic 403 - use a general message
         errorMessage =
