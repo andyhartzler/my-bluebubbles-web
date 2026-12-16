@@ -149,8 +149,13 @@ echo "Building web app..."
 
 # Sentry release must match between the SDK (dart-define) and the source map
 # uploader (sentry_dart_plugin reads SENTRY_RELEASE from the environment).
+# Netlify's COMMIT_REF is appended so every deploy gets its own release.
+# Without it every build since August shipped as bluebubbles@1.15.0+72, so
+# each build's source maps landed in the same release as every earlier
+# build's main.dart.js, and "resolved in next release" could never fire.
 PUBSPEC_VERSION="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
-export SENTRY_RELEASE="${SENTRY_RELEASE:-bluebubbles@${PUBSPEC_VERSION}}"
+COMMIT_SUFFIX="${COMMIT_REF:+.${COMMIT_REF:0:7}}"
+export SENTRY_RELEASE="${SENTRY_RELEASE:-bluebubbles@${PUBSPEC_VERSION}${COMMIT_SUFFIX}}"
 
 declare -a dart_define_args=()
 for var in \
