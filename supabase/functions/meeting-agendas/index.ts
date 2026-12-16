@@ -166,7 +166,7 @@ async function listAgendas(token: string): Promise<Agenda[]> {
 // One Executive Committee or all-member meeting has one agenda. When a draft
 // and the real doc share a date (06/09/26 has a near-empty copy beside the
 // full one), keep the one edited last. Other kinds can legitimately share a
-// day (two committees), so they are left alone. Exported for the test.
+// day (two committees), so they are left alone.
 export function dedupe(agendas: Agenda[]): Agenda[] {
   const kept = new Map<string, Agenda>();
   const rest: Agenda[] = [];
