@@ -55,3 +55,20 @@ Map<String, MeetingAgenda> matchAgendas(
   });
   return result;
 }
+
+/// Agendas for days that have passed but that no recorded meeting or calendar
+/// event took, newest first. These are meetings held without a recording in
+/// the CRM, and the Meetings page lists them under past meetings so their
+/// agendas are not lost.
+List<MeetingAgenda> unmatchedPastAgendas(
+  List<MeetingAgenda> agendas,
+  Map<String, MeetingAgenda> matched,
+  DateTime todayCentral,
+) {
+  final today = DateTime(todayCentral.year, todayCentral.month, todayCentral.day);
+  final taken = matched.values.map((a) => a.fileId).toSet();
+  return agendas
+      .where((a) => !taken.contains(a.fileId) && !a.meetingDate.isAfter(today))
+      .toList()
+    ..sort((a, b) => b.meetingDate.compareTo(a.meetingDate));
+}

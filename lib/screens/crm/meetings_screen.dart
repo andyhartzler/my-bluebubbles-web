@@ -47,9 +47,28 @@ String _centralLabel(DateTime time) {
 }
 
 String _meetingKey(Meeting meeting) => 'meeting:${meeting.id}';
+String _agendaOnlyKey(MeetingAgenda agenda) => 'agenda:${agenda.fileId}';
 String _eventKey(CalendarEvent event) => 'event:${event.id}';
 
 enum _DateRangeFilter { all, last30, last90 }
+
+/// One row under Past meetings: a recorded meeting, or an agenda from Drive
+/// for a meeting that has no recording in the CRM.
+class _PastEntry {
+  final Meeting? meeting;
+  final MeetingAgenda? agendaOnly;
+
+  const _PastEntry.meeting(Meeting this.meeting) : agendaOnly = null;
+  const _PastEntry.agenda(MeetingAgenda this.agendaOnly) : meeting = null;
+
+  /// Agenda dates carry no time; end of day keeps them above a recording
+  /// made earlier that day.
+  DateTime get sortTime =>
+      meeting?.meetingDate ??
+      DateTime(agendaOnly!.meetingDate.year, agendaOnly!.meetingDate.month, agendaOnly!.meetingDate.day, 23, 59);
+
+  String get key => meeting != null ? _meetingKey(meeting!) : _agendaOnlyKey(agendaOnly!);
+}
 
 /// A load that may fail without taking the rest of the page down with it.
 Future<(T?, Object?)> _settle<T>(Future<T> future) async {
@@ -68,7 +87,7 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
   List<Meeting> _meetings = [];
   List<CalendarEvent> _upcoming = [];
   Map<String, MeetingAgenda> _agendaByKey = {};
-  int _agendaCount = 0;
+  List<MeetingAgenda> _agendaOnly = [];
   bool _loading = true;
   String? _error;
   String? _upcomingError;
@@ -136,12 +155,15 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
           ),
       ];
 
+      final matched = matchAgendas(targets, agendaList);
+      final agendaOnly = unmatchedPastAgendas(agendaList, matched, _centralDay(DateTime.now()));
+
       if (!mounted) return;
       setState(() {
         _meetings = meetings;
         _upcoming = events;
-        _agendaByKey = matchAgendas(targets, agendaList);
-        _agendaCount = agendaList.length;
+        _agendaByKey = matched;
+        _agendaOnly = agendaOnly;
         _upcomingError = upcomingError == null ? null : 'Upcoming meetings could not be loaded: $upcomingError';
         _agendaError = agendaError == null ? null : 'Agendas could not be loaded from Google Drive: $agendaError';
         _loading = false;
@@ -182,6 +204,33 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
     }
   }
 
+  bool _inDateRange(DateTime time, DateTime now) {
+    switch (_dateRangeFilter) {
+      case _DateRangeFilter.all:
+        return true;
+      case _DateRangeFilter.last30:
+        return !time.isBefore(now.subtract(const Duration(days: 30)));
+      case _DateRangeFilter.last90:
+        return !time.isBefore(now.subtract(const Duration(days: 90)));
+    }
+  }
+
+  /// Meetings that have already happened, newest first: the recorded ones,
+  /// and the ones known only from an agenda in Drive. A host or chapter filter
+  /// leaves the agenda-only rows out, since they have neither.
+  List<_PastEntry> _pastEntries() {
+    final now = DateTime.now();
+    final hostOrChapter = (_selectedHostFilter?.isNotEmpty ?? false) || (_selectedChapterFilter?.isNotEmpty ?? false);
+    final entries = <_PastEntry>[
+      for (final meeting in _filterMeetings(_meetings)) _PastEntry.meeting(meeting),
+      if (!hostOrChapter)
+        for (final agenda in _agendaOnly)
+          if (_inDateRange(agenda.meetingDate, now)) _PastEntry.agenda(agenda),
+    ];
+    entries.sort((a, b) => b.sortTime.compareTo(a.sortTime));
+    return entries;
+  }
+
   /// Recorded meetings that have already happened, newest first.
   List<Meeting> _filterMeetings(List<Meeting> source) {
     final now = DateTime.now();
@@ -189,19 +238,8 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
       if (meeting.meetingDate.isAfter(now)) {
         return false;
       }
-      switch (_dateRangeFilter) {
-        case _DateRangeFilter.all:
-          break;
-        case _DateRangeFilter.last30:
-          if (meeting.meetingDate.isBefore(now.subtract(const Duration(days: 30)))) {
-            return false;
-          }
-          break;
-        case _DateRangeFilter.last90:
-          if (meeting.meetingDate.isBefore(now.subtract(const Duration(days: 90)))) {
-            return false;
-          }
-          break;
+      if (!_inDateRange(meeting.meetingDate, now)) {
+        return false;
       }
 
       if (_selectedHostFilter != null && _selectedHostFilter!.isNotEmpty) {
@@ -313,7 +351,7 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
   Widget _buildContent() {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final pastMeetings = _filterMeetings(_meetings);
+        final pastEntries = _pastEntries();
         final isCompact = constraints.maxWidth < 720;
         final sideBySide = constraints.maxWidth >= 960;
         final horizontalPadding = isCompact ? 12.0 : 32.0;
@@ -354,7 +392,7 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
               ),
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(horizontalPadding, 16, horizontalPadding, bottomPadding),
-                sliver: _buildPastSliver(pastMeetings, sideBySide),
+                sliver: _buildPastSliver(pastEntries, sideBySide),
               ),
             ],
           ),
@@ -366,10 +404,11 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
   Widget _buildHeader() {
     final theme = Theme.of(context);
     final pastCount = _meetings.where((m) => !m.meetingDate.isAfter(DateTime.now())).length;
+    final withAgenda = _agendaByKey.length + _agendaOnly.length;
     final summary = [
       '${_upcoming.length} upcoming',
       '$pastCount recorded',
-      if (_agendaError == null) '$_agendaCount agenda${_agendaCount == 1 ? '' : 's'} in Drive',
+      if (_agendaError == null) '$withAgenda with an agenda from Drive',
     ].join(' • ');
 
     return Row(
@@ -491,24 +530,24 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
     );
   }
 
-  Widget _buildPastSliver(List<Meeting> meetings, bool sideBySide) {
-    if (meetings.isEmpty) {
+  Widget _buildPastSliver(List<_PastEntry> entries, bool sideBySide) {
+    if (entries.isEmpty) {
       return SliverToBoxAdapter(
         child: _buildEmpty(
-          _meetings.isEmpty
+          _meetings.isEmpty && _agendaOnly.isEmpty
               ? 'No meetings have been recorded yet.'
               : 'Adjust your filters or refresh to see more meetings.',
         ),
       );
     }
-    return _buildRowList<Meeting>(
-      meetings,
-      (meeting) => _MeetingRow(
+    return _buildRowList<_PastEntry>(
+      entries,
+      (entry) => _MeetingRow(
         sideBySide: sideBySide,
-        meeting: _buildMeetingPill(meeting),
+        meeting: entry.meeting != null ? _buildMeetingPill(entry.meeting!) : _buildAgendaOnlyPill(entry.agendaOnly!),
         agenda: _AgendaPanel(
-          key: ValueKey('agenda-${_meetingKey(meeting)}'),
-          agenda: _agendaByKey[_meetingKey(meeting)],
+          key: ValueKey('agenda-${entry.key}'),
+          agenda: entry.agendaOnly ?? _agendaByKey[entry.key],
           agendasUnavailable: _agendaError != null,
           repository: _agendaRepository,
           onOpen: _openLink,
@@ -571,6 +610,52 @@ class _MeetingsScreenState extends State<MeetingsScreen> {
                   ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A meeting known only from its agenda: held, but with no recording in the
+  /// CRM to open.
+  Widget _buildAgendaOnlyPill(MeetingAgenda agenda) {
+    final theme = Theme.of(context);
+    final title = switch (agenda.kind) {
+      MeetingAgendaKind.executive => 'Executive Committee Meeting',
+      MeetingAgendaKind.allMember => 'All-Member Meeting',
+      MeetingAgendaKind.other => agenda.title
+          .replaceAll(RegExp(r'\bagenda\b', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\d{1,2}[/.-]\d{1,2}([/.-]\d{2,4})?'), '')
+          .replaceAll(RegExp(r'^[\s\-–:]+|[\s\-–:]+$'), '')
+          .trim(),
+    };
+
+    return Card(
+      elevation: 1,
+      margin: EdgeInsets.zero,
+      color: _unityBlue.withOpacity(0.72),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title.isEmpty ? agenda.title : title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              DateFormat('EEE, MMM d, y').format(agenda.meetingDate),
+              style: theme.textTheme.bodySmall?.copyWith(color: Colors.white.withOpacity(0.85)),
+            ),
+            const SizedBox(height: 12),
+            _buildInfoChip(Icons.videocam_off_outlined, 'No recording in the CRM'),
           ],
         ),
       ),
@@ -858,6 +943,7 @@ class _AgendaPanelState extends State<_AgendaPanel> {
     final theme = Theme.of(context);
     final agenda = widget.agenda;
 
+    if (agenda == null) return _buildMissing(theme);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -865,22 +951,33 @@ class _AgendaPanelState extends State<_AgendaPanel> {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
-      child: agenda == null ? _buildMissing(theme) : _buildAgenda(theme, agenda),
+      child: _buildAgenda(theme, agenda),
     );
   }
 
+  /// One quiet line, so the many meetings without an agenda (one-on-ones,
+  /// chapter calls) don't bury the ones that have one.
   Widget _buildMissing(ThemeData theme) {
-    return Row(
-      children: [
-        Icon(Icons.description_outlined, size: 20, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            widget.agendasUnavailable ? 'Agenda unavailable right now.' : 'No agenda in Drive for this date (yet).',
-            style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceVariant.withOpacity(0.6),
+          borderRadius: BorderRadius.circular(28),
         ),
-      ],
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.description_outlined, size: 16, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: 8),
+            Text(
+              widget.agendasUnavailable ? 'Agenda unavailable right now' : 'No agenda in Drive',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
