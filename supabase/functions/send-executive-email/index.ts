@@ -1,110 +1,58 @@
 import { Webhook } from "https://esm.sh/standardwebhooks@1.0.0";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getGoogleAccessToken } from "../_shared/google-auth.ts";
 
+// Sign-in emails go out through the Gmail API with the Workspace service
+// account (domain-wide delegation), the same route member onboarding and the
+// CRM mail functions use. This replaces SMTP with an app password, which
+// Gmail stopped accepting in Dec 2026. GMAIL_USER is the mailbox the service
+// account acts as; GMAIL_FROM must be a verified send-as address on it.
 const GMAIL_USER = Deno.env.get("GMAIL_USER");
-const GMAIL_APP_PASSWORD = Deno.env.get("GMAIL_APP_PASSWORD");
 const GMAIL_FROM = Deno.env.get("GMAIL_FROM");
 const HOOK_SECRET = Deno.env.get("SEND_EMAIL_HOOK_SECRET")?.replace("v1,whsec_", "");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-async function sendViaSMTP(to: string, subject: string, htmlBody: string) {
-  let activeConn: Deno.Conn = await Deno.connect({
-    hostname: "smtp.gmail.com",
-    port: 587
+function b64urlUtf8(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function sendViaGmailApi(to: string, subject: string, htmlBody: string) {
+  const token = await getGoogleAccessToken({
+    subject: GMAIL_USER!,
+    scopes: ["https://www.googleapis.com/auth/gmail.send"],
   });
 
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
+  const mime = [
+    `From: Missouri Young Democrats <${GMAIL_FROM}>`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    "MIME-Version: 1.0",
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    htmlBody,
+  ].join("\r\n");
 
-  async function writeAll(conn: Deno.Conn, data: string) {
-    const bytes = encoder.encode(data + "\r\n");
-    let offset = 0;
-    while (offset < bytes.length) {
-      offset += await conn.write(bytes.subarray(offset));
-    }
+  const res = await fetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ raw: b64urlUtf8(mime) }),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Gmail send failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
   }
-
-  // Read a complete SMTP response (handles multi-line 250-... responses cleanly).
-  async function readResponse(conn: Deno.Conn): Promise<string> {
-    let response = "";
-    const buf = new Uint8Array(4096);
-    while (true) {
-      const n = await conn.read(buf);
-      if (n === null) break;
-      response += decoder.decode(buf.subarray(0, n));
-      const lines = response.split("\r\n");
-      if (lines.length >= 2 && lines[lines.length - 1] === "") {
-        const lastLine = lines[lines.length - 2];
-        if (/^\d{3} /.test(lastLine)) break;
-      }
-    }
-    return response;
-  }
-
-  function expectCode(step: string, response: string, code: string) {
-    const lines = response.trim().split(/\r?\n/);
-    const lastLine = lines[lines.length - 1] ?? "";
-    if (!lastLine.startsWith(code)) {
-      throw new Error(`SMTP ${step} failed: ${lastLine.slice(0, 200)}`);
-    }
-  }
-
-  try {
-    expectCode("greeting", await readResponse(activeConn), "220");
-    await writeAll(activeConn, "EHLO localhost");
-    expectCode("EHLO", await readResponse(activeConn), "250");
-    await writeAll(activeConn, "STARTTLS");
-    expectCode("STARTTLS", await readResponse(activeConn), "220");
-
-    // Deno.startTls consumes the plain TcpConn; track the TLS connection as active.
-    activeConn = await Deno.startTls(activeConn as Deno.TcpConn, {
-      hostname: "smtp.gmail.com"
-    });
-
-    await writeAll(activeConn, "EHLO localhost");
-    expectCode("TLS EHLO", await readResponse(activeConn), "250");
-    await writeAll(activeConn, "AUTH LOGIN");
-    expectCode("AUTH LOGIN", await readResponse(activeConn), "334");
-    await writeAll(activeConn, btoa(GMAIL_USER!));
-    expectCode("AUTH user", await readResponse(activeConn), "334");
-    await writeAll(activeConn, btoa(GMAIL_APP_PASSWORD!));
-    expectCode("AUTH pass", await readResponse(activeConn), "235");
-
-    await writeAll(activeConn, `MAIL FROM:<${GMAIL_FROM}>`);
-    expectCode("MAIL FROM", await readResponse(activeConn), "250");
-    await writeAll(activeConn, `RCPT TO:<${to}>`);
-    expectCode("RCPT TO", await readResponse(activeConn), "250");
-    await writeAll(activeConn, "DATA");
-    expectCode("DATA", await readResponse(activeConn), "354");
-
-    const emailContent = [
-      `From: Missouri Young Democrats <${GMAIL_FROM}>`,
-      `To: ${to}`,
-      `Subject: ${subject}`,
-      "MIME-Version: 1.0",
-      "Content-Type: text/html; charset=UTF-8",
-      "",
-      htmlBody,
-      "."
-    ].join("\r\n");
-
-    await writeAll(activeConn, emailContent);
-    expectCode("message body", await readResponse(activeConn), "250");
-    await writeAll(activeConn, "QUIT");
-
-    return true;
-  } finally {
-    try {
-      activeConn.close();
-    } catch {
-      // Connection may already be closed by peer or consumed by startTls.
-    }
-  }
+  return true;
 }
 
 Deno.serve(async (req) => {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !GMAIL_FROM || !HOOK_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+  if (!GMAIL_USER || !GMAIL_FROM || !HOOK_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_KEY || !Deno.env.get("GOOGLE_SERVICE_ACCOUNT_JSON")) {
     return new Response(JSON.stringify({ error: "Configuration error" }), {
       status: 500,
       headers: { "Content-Type": "application/json" }
@@ -399,7 +347,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    await sendViaSMTP(user.email, subject, html);
+    await sendViaGmailApi(user.email, subject, html);
 
     return new Response(JSON.stringify({}), {
       status: 200,
